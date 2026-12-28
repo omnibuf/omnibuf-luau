@@ -1,0 +1,14 @@
+Packages/
+DevPackages/
+dist/
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+coverage.out
+callgrind.out
+profile.out
+trace.json
+__pycache__/
+*.pyc
+.DS_Store

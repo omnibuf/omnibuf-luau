@@ -1,0 +1,4 @@
+[tools]
+just = "1.60.0"
+luau = "0.751"
+stylua = "2.7.0"

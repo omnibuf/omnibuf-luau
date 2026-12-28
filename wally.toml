@@ -1,0 +1,24 @@
+[package]
+name = "omnibuf/omnibuf"
+description = "Luau implementation of the OmniBuf v1 DRAFT-1 binary wire specification for Roblox, Lune, Love2D, and Defold."
+version = "0.1.0"
+license = "Apache-2.0"
+authors = ["Kevin McDonald"]
+realm = "shared"
+registry = "https://github.com/UpliftGames/wally-index"
+exclude = [
+  ".github",
+  "benchmarks",
+  "conformance",
+  "dist",
+  "game.project",
+  "lua",
+  "pesde.toml",
+  "rockspecs",
+  "testdata",
+  "tests",
+  "justfile",
+  "mise.toml",
+  "renovate.json",
+  "stylua.toml",
+]

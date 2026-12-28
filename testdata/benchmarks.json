@@ -1,0 +1,163 @@
+{
+  "language": "luau",
+  "runtime": "Luau 0.751 (native codegen)",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M1 Pro",
+  "workload": "PeerUpdate",
+  "categories": [
+    {
+      "id": "encode",
+      "title": "Full Message Encode Speed",
+      "unit": "ns",
+      "results": [
+        {
+          "name": "OmniBuf (Luau buffer)",
+          "nsPerOp": 1249,
+          "opsPerSec": 800641,
+          "wireBytes": 365,
+          "highlight": true,
+          "baseline": true
+        },
+        {
+          "name": "Protobuf (Luau LEB128 Wire)",
+          "nsPerOp": 4527,
+          "opsPerSec": 220897,
+          "wireBytes": 341
+        },
+        {
+          "name": "JSON (Luau)",
+          "nsPerOp": 7279,
+          "opsPerSec": 137382,
+          "wireBytes": 803
+        }
+      ]
+    },
+    {
+      "id": "decode",
+      "title": "Full Message Decode Speed",
+      "unit": "ns",
+      "results": [
+        {
+          "name": "OmniBuf (Luau buffer)",
+          "nsPerOp": 1972,
+          "opsPerSec": 507099,
+          "highlight": true,
+          "baseline": true
+        },
+        {
+          "name": "Protobuf (Luau LEB128 Wire)",
+          "nsPerOp": 2500,
+          "opsPerSec": 400000
+        },
+        {
+          "name": "JSON (Luau)",
+          "nsPerOp": 20102,
+          "opsPerSec": 49746
+        }
+      ]
+    },
+    {
+      "id": "lookup_city",
+      "title": "Read a Single Nested Field",
+      "unit": "ns",
+      "results": [
+        {
+          "name": "OmniBuf (Luau buffer)",
+          "nsPerOp": 462,
+          "opsPerSec": 2164502,
+          "highlight": true,
+          "baseline": true
+        },
+        {
+          "name": "Protobuf (Luau LEB128 Wire)",
+          "nsPerOp": 3246,
+          "opsPerSec": 308071
+        },
+        {
+          "name": "JSON (Luau)",
+          "nsPerOp": 29861,
+          "opsPerSec": 33488
+        }
+      ]
+    },
+    {
+      "id": "mutate_sequence",
+      "title": "Selective Single-Field Mutation",
+      "unit": "ns",
+      "results": [
+        {
+          "name": "OmniBuf (Luau buffer)",
+          "nsPerOp": 1198,
+          "opsPerSec": 834725,
+          "highlight": true,
+          "baseline": true
+        },
+        {
+          "name": "Protobuf (Luau LEB128 Wire)",
+          "nsPerOp": 6702,
+          "opsPerSec": 149209
+        },
+        {
+          "name": "JSON (Luau)",
+          "nsPerOp": 25788,
+          "opsPerSec": 38778
+        }
+      ]
+    },
+    {
+      "id": "encode_nested_shift",
+      "title": "Large Embedded Message Encode",
+      "unit": "ns",
+      "results": [
+        {
+          "name": "OmniBuf (Luau buffer)",
+          "nsPerOp": 1742,
+          "opsPerSec": 574053,
+          "wireBytes": 39255,
+          "highlight": true,
+          "baseline": true
+        },
+        {
+          "name": "Protobuf (Luau LEB128 Wire)",
+          "nsPerOp": 4825,
+          "opsPerSec": 207254,
+          "wireBytes": 39227
+        },
+        {
+          "name": "JSON (Luau)",
+          "nsPerOp": 297171,
+          "opsPerSec": 3365,
+          "wireBytes": 39681
+        }
+      ]
+    },
+    {
+      "id": "mutate_embedded_grow",
+      "title": "Embedded Message Growth",
+      "unit": "ns",
+      "results": [
+        {
+          "name": "OmniBuf (Luau buffer)",
+          "nsPerOp": 1960,
+          "opsPerSec": 510204,
+          "wireBytes": 21927,
+          "highlight": true,
+          "baseline": true
+        },
+        {
+          "name": "Protobuf (Luau LEB128 Wire)",
+          "nsPerOp": 28022,
+          "opsPerSec": 35686,
+          "wireBytes": 21923
+        },
+        {
+          "name": "JSON (Luau)",
+          "nsPerOp": 256601,
+          "opsPerSec": 3897,
+          "wireBytes": 23914
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Format & Typecheck
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install tools via mise
+        uses: jdx/mise-action@v5
+        with:
+          install: true
+
+      - name: Check StyLua formatting
+        run: just fmt-check
+
+      - name: Run strict Luau typecheck
+        run: just lint
+
+  test:
+    name: Test & Conformance
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install tools via mise
+        uses: jdx/mise-action@v5
+        with:
+          install: true
+
+      - name: Install Lua 5.4 for compatibility tests
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+
+      - name: Install Go for conformance-runner
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+
+      - name: Install conformance-runner
+        run: go install github.com/omnibuf/omnibuf-go/cmd/conformance-runner@v0.2.17
+
+      - name: Run complete CI verification suite
+        run: just ci

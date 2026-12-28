@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify CI & Package Staging
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install tools via mise
+        uses: jdx/mise-action@v5
+        with:
+          install: true
+
+      - name: Install Lua 5.4 for compatibility tests
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+
+      - name: Install Go for conformance-runner
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+
+      - name: Install conformance-runner
+        run: go install github.com/omnibuf/omnibuf-go/cmd/conformance-runner@v0.2.17
+
+      - name: Run full CI suite
+        run: just ci
+
+      - name: Verify release archive staging
+        run: just pack-release
+
+  publish:
+    name: Publish GitHub Release, Wally, Pesde & LuaRocks
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install tools via mise
+        uses: jdx/mise-action@v5
+        with:
+          install: true
+
+      - name: Stage release archive for tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          just pack-release "${TAG}"
+          # Rename archive to match tag name with leading v when tagged
+          VER="${TAG#v}"
+          cp "dist/omnibuf-luau-${VER}.zip" "dist/omnibuf-luau-${TAG}.zip"
+          (cd dist && sha256sum "omnibuf-luau-${TAG}.zip" > checksums.txt)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          files: |
+            dist/omnibuf-luau-${{ github.ref_name }}.zip
+            dist/checksums.txt
+
+      - name: Publish to Wally (Roblox)
+        env:
+          WALLY_API_KEY: ${{ secrets.WALLY_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${WALLY_API_KEY:-}" ]]; then
+            echo "WALLY_API_KEY not configured; skipping Wally publish"
+            exit 0
+          fi
+          WALLY_VERSION="0.3.2"
+          curl -fsSL "https://github.com/UpliftGames/wally/releases/download/v${WALLY_VERSION}/wally-v${WALLY_VERSION}-linux.zip" -o /tmp/wally.zip
+          unzip -o /tmp/wally.zip -d /tmp/wally
+          chmod +x /tmp/wally/wally
+          /tmp/wally/wally login --token "$WALLY_API_KEY"
+          /tmp/wally/wally publish
+
+      - name: Publish to Pesde (Luau / Roblox / Lune)
+        env:
+          PESDE_TOKEN: ${{ secrets.PESDE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PESDE_TOKEN:-}" ]]; then
+            echo "PESDE_TOKEN not configured; skipping Pesde publish"
+            exit 0
+          fi
+          PESDE_VERSION="0.7.0-rc.7"
+          curl -fsSL "https://github.com/pesde-pkg/pesde/releases/download/v${PESDE_VERSION}/pesde-${PESDE_VERSION}-linux-x86_64.tar.gz" -o /tmp/pesde.tar.gz
+          mkdir -p /tmp/pesde
+          tar -xzf /tmp/pesde.tar.gz -C /tmp/pesde
+          chmod +x /tmp/pesde/pesde
+          /tmp/pesde/pesde publish --yes
+
+      - name: Publish to LuaRocks (Lua 5.4 / Love2D)
+        env:
+          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${LUAROCKS_API_KEY:-}" ]]; then
+            echo "LUAROCKS_API_KEY not configured; skipping LuaRocks publish"
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y lua5.4 luarocks
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          ROCKSPEC="rockspecs/omnibuf-${VER}-1.rockspec"
+          if [[ ! -f "$ROCKSPEC" ]]; then
+            ROCKSPEC="$(ls rockspecs/omnibuf-*.rockspec | head -n 1)"
+          fi
+          luarocks upload "$ROCKSPEC" --api-key="$LUAROCKS_API_KEY" --force
