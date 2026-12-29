@@ -889,6 +889,12 @@ end
 
 local function readField0SchemaMeta(buf: buffer, options: DecodeOptions?): SchemaMeta?
 	local maxDepth = validatedMaxDepth(options)
+	local maxMsgBytes = if options ~= nil and options.maxMessageBytes ~= nil
+		then options.maxMessageBytes
+		else WireType.DefaultMaxMessageBytes
+	if buffer.len(buf) > maxMsgBytes then
+		error("packet size exceeds maxMessageBytes")
+	end
 	local budget = newBudget(
 		if options ~= nil then options.maxCollectionElements else nil,
 		if options ~= nil then options.maxAllocBytes else nil

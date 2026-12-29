@@ -32,7 +32,36 @@ local WireType = {
 	MaxFieldNumber = 536870911,
 	Field0EncodedTag = 0x19,
 	MaxNestingDepth = 32,
+	DefaultMaxCollectionElements = 16 * 1024 * 1024,
+	DefaultMaxAllocBytes = 64 * 1024 * 1024,
+	DefaultMaxMessageBytes = 64 * 1024 * 1024,
 }
+
+local function isValidCollectionType(wt)
+	return wt >= 0 and wt <= 15 and wt ~= WireType.BoolTrue
+end
+
+local function isValidMapKeyType(wt)
+	return wt == WireType.Uint
+		or wt == WireType.Sint
+		or wt == WireType.BoolFalse
+		or wt == WireType.Fixed32
+		or wt == WireType.Fixed64
+		or wt == WireType.Sfixed32
+		or wt == WireType.Sfixed64
+		or wt == WireType.String
+end
+
+local function fixedCollectionWidth(wt)
+	if wt == WireType.BoolFalse then
+		return 1
+	elseif wt == WireType.Fixed32 or wt == WireType.Sfixed32 or wt == WireType.Float32 then
+		return 4
+	elseif wt == WireType.Fixed64 or wt == WireType.Sfixed64 or wt == WireType.Float64 then
+		return 8
+	end
+	return 0
+end
 
 local function toInt32(n)
 	local u = bit32.band(n, 0xFFFFFFFF)
@@ -255,6 +284,21 @@ function Encoder:writeVarint(v)
 end
 
 function Encoder:writeTag(fieldNumber, wireType)
+	if
+		not (
+			fieldNumber >= 0
+			and fieldNumber <= WireType.MaxFieldNumber
+			and math.floor(fieldNumber) == fieldNumber
+		)
+	then
+		error("field number out of range: " .. tostring(fieldNumber))
+	end
+	if not (wireType >= 0 and wireType <= 15 and math.floor(wireType) == wireType) then
+		error("invalid wire type: " .. tostring(wireType))
+	end
+	if fieldNumber == 0 and wireType ~= WireType.SubMsg then
+		error("Field #0 must use WireSubMsg (12)")
+	end
 	local lo = bit32.bor(bit32.lshift(fieldNumber, 4), bit32.band(wireType, 0x0F))
 	local hi = bit32.rshift(fieldNumber, 28)
 	self:writeVarint64(lo, hi)
@@ -306,10 +350,20 @@ function Encoder:patchLen2(slot)
 		buffer.writeu16(self._buf, slot, bit32.bor(bit32.lshift(bodyLen, 2), 2))
 		return
 	end
-	ensure(self, 2)
-	buffer.copy(self._buf, slot + 4, self._buf, bodyStart, bodyLen)
-	buffer.writeu32(self._buf, slot, bit32.bor(bit32.lshift(bodyLen, 3), 4))
-	self._pos = self._pos + 2
+	if bodyLen < 536870912 then
+		ensure(self, 2)
+		buffer.copy(self._buf, slot + 4, self._buf, bodyStart, bodyLen)
+		buffer.writeu32(self._buf, slot, bit32.bor(bit32.lshift(bodyLen, 3), 4))
+		self._pos = self._pos + 2
+		return
+	end
+	ensure(self, 7)
+	buffer.copy(self._buf, slot + 9, self._buf, bodyStart, bodyLen)
+	local u = u64FromNumber(bodyLen)
+	buffer.writeu8(self._buf, slot, 0)
+	buffer.writeu32(self._buf, slot + 1, u.lo)
+	buffer.writeu32(self._buf, slot + 5, u.hi)
+	self._pos = self._pos + 7
 end
 
 -- Decoder
@@ -436,6 +490,380 @@ function Decoder:readFloat64()
 	return v
 end
 
+function Decoder:subReader(start, subEnd)
+	return setmetatable({
+		buf = self.buf,
+		pos = start,
+		endPos = subEnd,
+	}, Decoder)
+end
+
+function Decoder:readCollectionBool()
+	local b = self:readByte()
+	if b == 0 then
+		return false
+	elseif b == 1 then
+		return true
+	end
+	error("invalid collection boolean byte: " .. tostring(b))
+end
+
+function Decoder:readArrayHeader(maxElements)
+	local limit = maxElements or WireType.DefaultMaxCollectionElements
+	local elemType = self:readByte()
+	if not isValidCollectionType(elemType) then
+		error("invalid WireArray ElementType: " .. tostring(elemType))
+	end
+	local countLo, countHi = self:readVarint64()
+	if countHi ~= 0 or countLo > limit then
+		error("WireArray element count exceeds limit")
+	end
+	local count = countLo
+	local rem = self.endPos - self.pos
+	if count == 0 then
+		if rem ~= 0 then
+			error("empty WireArray (Count=0) has trailing bytes")
+		end
+		return elemType, 0
+	end
+	local fixedW = fixedCollectionWidth(elemType)
+	if fixedW > 0 then
+		if rem % fixedW ~= 0 or count ~= math.floor(rem / fixedW) then
+			error("fixed-width WireArray count does not match remaining bytes")
+		end
+	else
+		if count > rem then
+			error("variable-width WireArray count exceeds remaining bytes")
+		end
+	end
+	return elemType, count
+end
+
+function Decoder:readMapHeader(maxElements)
+	local limit = maxElements or WireType.DefaultMaxCollectionElements
+	local keyType = self:readByte()
+	local valType = self:readByte()
+	if not isValidMapKeyType(keyType) then
+		error("invalid WireMap KeyType: " .. tostring(keyType))
+	end
+	if not isValidCollectionType(valType) then
+		error("invalid WireMap ValueType: " .. tostring(valType))
+	end
+	local countLo, countHi = self:readVarint64()
+	if countHi ~= 0 or countLo > limit then
+		error("WireMap entry count exceeds limit")
+	end
+	local count = countLo
+	local rem = self.endPos - self.pos
+	if count == 0 then
+		if rem ~= 0 then
+			error("empty WireMap (Count=0) has trailing bytes")
+		end
+		return keyType, valType, 0
+	end
+	if count > math.floor(rem / 2) then
+		error("WireMap count exceeds physical maximum entries")
+	end
+	return keyType, valType, count
+end
+
+local Budget = {}
+Budget.__index = Budget
+
+local function newBudget(maxElements, maxAllocBytes)
+	return setmetatable({
+		maxElements = maxElements or WireType.DefaultMaxCollectionElements,
+		maxAllocBytes = maxAllocBytes or WireType.DefaultMaxAllocBytes,
+		elements = 0,
+		allocBytes = 0,
+	}, Budget)
+end
+
+function Budget:consume(count)
+	if count < 0 or count > self.maxElements - self.elements then
+		error("allocation limit exceeded: cumulative element count")
+	end
+	self.elements = self.elements + count
+end
+
+function Budget:consumeBytes(byteCount)
+	if byteCount < 0 or byteCount > self.maxAllocBytes - self.allocBytes then
+		error("allocation limit exceeded: cumulative allocated bytes")
+	end
+	self.allocBytes = self.allocBytes + byteCount
+end
+
+local function validatedMaxDepth(options)
+	local maxDepth = WireType.MaxNestingDepth
+	if options ~= nil and options.maxDepth ~= nil then
+		maxDepth = options.maxDepth
+	end
+	if
+		not (
+			maxDepth >= 1
+			and maxDepth <= WireType.MaxNestingDepth
+			and math.floor(maxDepth) == maxDepth
+		)
+	then
+		error("maxDepth must be between 1 and " .. tostring(WireType.MaxNestingDepth))
+	end
+	return maxDepth
+end
+
+local skipAndValidateValue
+local validateSchemaMetaSubMsg
+
+validateSchemaMetaSubMsg = function(r, depth, maxDepth, budget)
+	budget:consume(1)
+	local nextDepth = depth + 1
+	if nextDepth > maxDepth then
+		error("nesting depth limit exceeded")
+	end
+	local len = r:readCheckedLength()
+	local subEnd = r.pos + len
+	local sub = r:subReader(r.pos, subEnd)
+	while sub:hasMore() do
+		local fnum, wt = sub:readTag()
+		if fnum == 0 then
+			error("nested Field #0 (SchemaMeta) is not allowed inside SchemaMeta")
+		end
+		if fnum == 1 then
+			if wt ~= WireType.String then
+				error("SchemaMeta.type_name expects WireString(10)")
+			end
+			local sLen = sub:readCheckedLength()
+			if sLen > 0 then
+				budget:consumeBytes(sLen)
+				if not isValidUtf8Buffer(sub.buf, sub.pos, sLen) then
+					error("invalid UTF-8 string")
+				end
+				sub.pos = sub.pos + sLen
+			end
+		elseif fnum == 2 then
+			if wt ~= WireType.Map then
+				error("SchemaMeta.fields expects WireMap(14)")
+			end
+			local mapDepth = nextDepth + 1
+			if mapDepth > maxDepth then
+				error("nesting depth limit exceeded")
+			end
+			local mLen = sub:readCheckedLength()
+			local mEnd = sub.pos + mLen
+			local mBody = sub:subReader(sub.pos, mEnd)
+			local kt, vt, count = mBody:readMapHeader(budget.maxElements)
+			budget:consume(count)
+			if kt ~= WireType.Uint or vt ~= WireType.String then
+				error("SchemaMeta.fields expects map<uint, string>")
+			end
+			for _ = 1, count do
+				local kLo, kHi = mBody:readVarint64()
+				if kHi ~= 0 or kLo < 1 or kLo > WireType.MaxFieldNumber then
+					error("SchemaMeta.fields key out of valid field number range")
+				end
+				local vLen = mBody:readCheckedLength()
+				if vLen > 0 then
+					budget:consumeBytes(vLen)
+					if not isValidUtf8Buffer(mBody.buf, mBody.pos, vLen) then
+						error("invalid UTF-8 string")
+					end
+					mBody.pos = mBody.pos + vLen
+				end
+			end
+			if mBody.pos ~= mEnd then
+				error("SchemaMeta.fields trailing bytes")
+			end
+			sub.pos = mEnd
+		elseif fnum == 3 then
+			if wt ~= WireType.Map then
+				error("SchemaMeta.children expects WireMap(14)")
+			end
+			local mapDepth = nextDepth + 1
+			if mapDepth > maxDepth then
+				error("nesting depth limit exceeded")
+			end
+			local mLen = sub:readCheckedLength()
+			local mEnd = sub.pos + mLen
+			local mBody = sub:subReader(sub.pos, mEnd)
+			local kt, vt, count = mBody:readMapHeader(budget.maxElements)
+			budget:consume(count)
+			if kt ~= WireType.Uint or vt ~= WireType.SubMsg then
+				error("SchemaMeta.children expects map<uint, submsg>")
+			end
+			for _ = 1, count do
+				local kLo, kHi = mBody:readVarint64()
+				if kHi ~= 0 or kLo < 1 or kLo > WireType.MaxFieldNumber then
+					error("SchemaMeta.children key out of valid field number range")
+				end
+				validateSchemaMetaSubMsg(mBody, mapDepth, maxDepth, budget)
+			end
+			if mBody.pos ~= mEnd then
+				error("SchemaMeta.children trailing bytes")
+			end
+			sub.pos = mEnd
+		else
+			skipAndValidateValue(sub, wt, nextDepth, maxDepth, false, true, budget)
+		end
+	end
+	r.pos = subEnd
+end
+
+skipAndValidateValue = function(r, wt, depth, maxDepth, inCollection, validateStrings, budget)
+	if wt == WireType.Uint or wt == WireType.Sint then
+		r:readVarint64()
+		return
+	elseif wt == WireType.BoolFalse then
+		if inCollection then
+			r:readCollectionBool()
+		end
+		return
+	elseif wt == WireType.BoolTrue then
+		if inCollection then
+			error("WireBoolTrue (3) is invalid inside collections")
+		end
+		return
+	elseif wt == WireType.Fixed32 or wt == WireType.Sfixed32 or wt == WireType.Float32 then
+		if r.pos + 4 > r.endPos then
+			error("truncated 4-byte fixed value")
+		end
+		r.pos = r.pos + 4
+		return
+	elseif wt == WireType.Fixed64 or wt == WireType.Sfixed64 or wt == WireType.Float64 then
+		if r.pos + 8 > r.endPos then
+			error("truncated 8-byte fixed value")
+		end
+		r.pos = r.pos + 8
+		return
+	elseif wt == WireType.String then
+		local len = r:readCheckedLength()
+		if validateStrings and len > 0 then
+			if not isValidUtf8Buffer(r.buf, r.pos, len) then
+				error("invalid UTF-8 string")
+			end
+		end
+		r.pos = r.pos + len
+		return
+	elseif wt == WireType.Bytes then
+		local len = r:readCheckedLength()
+		r.pos = r.pos + len
+		return
+	elseif wt == WireType.SubMsg then
+		local nextDepth = depth + 1
+		if nextDepth > maxDepth then
+			error("nesting depth limit exceeded")
+		end
+		local len = r:readCheckedLength()
+		local subEnd = r.pos + len
+		local sub = r:subReader(r.pos, subEnd)
+		while sub:hasMore() do
+			local fnum, childWt = sub:readTag()
+			if fnum == 0 then
+				validateSchemaMetaSubMsg(sub, nextDepth, maxDepth, budget)
+			else
+				skipAndValidateValue(
+					sub,
+					childWt,
+					nextDepth,
+					maxDepth,
+					false,
+					validateStrings,
+					budget
+				)
+			end
+		end
+		r.pos = subEnd
+		return
+	elseif wt == WireType.Array then
+		local nextDepth = depth + 1
+		if nextDepth > maxDepth then
+			error("nesting depth limit exceeded")
+		end
+		local len = r:readCheckedLength()
+		local bodyEnd = r.pos + len
+		local body = r:subReader(r.pos, bodyEnd)
+		local elemType, count = body:readArrayHeader(budget.maxElements)
+		budget:consume(count)
+		if elemType == WireType.BoolFalse then
+			for _ = 1, count do
+				body:readCollectionBool()
+			end
+		else
+			local fixedW = fixedCollectionWidth(elemType)
+			if fixedW > 0 then
+				body.pos = bodyEnd
+			else
+				for _ = 1, count do
+					skipAndValidateValue(
+						body,
+						elemType,
+						nextDepth,
+						maxDepth,
+						true,
+						validateStrings,
+						budget
+					)
+				end
+			end
+		end
+		if body.pos ~= bodyEnd then
+			error("WireArray trailing bytes")
+		end
+		r.pos = bodyEnd
+		return
+	elseif wt == WireType.Map then
+		local nextDepth = depth + 1
+		if nextDepth > maxDepth then
+			error("nesting depth limit exceeded")
+		end
+		local len = r:readCheckedLength()
+		local bodyEnd = r.pos + len
+		local body = r:subReader(r.pos, bodyEnd)
+		local keyType, valType, count = body:readMapHeader(budget.maxElements)
+		budget:consume(count)
+		for _ = 1, count do
+			skipAndValidateValue(body, keyType, nextDepth, maxDepth, true, validateStrings, budget)
+			skipAndValidateValue(body, valType, nextDepth, maxDepth, true, validateStrings, budget)
+		end
+		if body.pos ~= bodyEnd then
+			error("WireMap trailing bytes")
+		end
+		r.pos = bodyEnd
+		return
+	elseif wt == WireType.Extended then
+		local len = r:readCheckedLength()
+		if len < 1 then
+			error("WireExtended requires ByteLen >= 1 for ExtType byte")
+		end
+		r.pos = r.pos + len
+		return
+	else
+		error("unknown wire type: " .. tostring(wt))
+	end
+end
+
+local function validatePacket(buf, options)
+	local maxDepth = validatedMaxDepth(options)
+	local maxMsgBytes = WireType.DefaultMaxMessageBytes
+	if options ~= nil and options.maxMessageBytes ~= nil then
+		maxMsgBytes = options.maxMessageBytes
+	end
+	if buffer.len(buf) > maxMsgBytes then
+		error("packet size exceeds maxMessageBytes")
+	end
+	local budget = newBudget(
+		options ~= nil and options.maxCollectionElements or nil,
+		options ~= nil and options.maxAllocBytes or nil
+	)
+	local r = Decoder.new(buf)
+	while r:hasMore() do
+		local fnum, wt = r:readTag()
+		if fnum == 0 then
+			validateSchemaMetaSubMsg(r, 0, maxDepth, budget)
+		else
+			skipAndValidateValue(r, wt, 0, maxDepth, false, true, budget)
+		end
+	end
+end
+
 return {
 	WireType = WireType,
 	Encoder = Encoder,
@@ -447,4 +875,5 @@ return {
 	zigzag64Encode = zigzag64Encode,
 	zigzag64Decode = zigzag64Decode,
 	isValidUtf8Buffer = isValidUtf8Buffer,
+	validatePacket = validatePacket,
 }

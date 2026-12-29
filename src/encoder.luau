@@ -28,14 +28,14 @@ export type Encoder = {
 	writeRawString: (self: Encoder, s: string) -> (),
 	writeVarint: (self: Encoder, v: number) -> (),
 	writeVarint64: (self: Encoder, lo: number, hi: number) -> (),
-	writeVarintInt64: (self: Encoder, v: number | Int64) -> (),
+	writeVarintInt64: (self: Encoder, v: number | string | Int64) -> (),
 	writeTag: (self: Encoder, fieldNumber: number, wireType: number) -> (),
 	writeSint32: (self: Encoder, v: number) -> (),
-	writeSint64: (self: Encoder, v: number | Int64) -> (),
+	writeSint64: (self: Encoder, v: number | string | Int64) -> (),
 	writeFixed32: (self: Encoder, v: number) -> (),
-	writeFixed64: (self: Encoder, v: number | Int64) -> (),
+	writeFixed64: (self: Encoder, v: number | string | Int64) -> (),
 	writeSfixed32: (self: Encoder, v: number) -> (),
-	writeSfixed64: (self: Encoder, v: number | Int64) -> (),
+	writeSfixed64: (self: Encoder, v: number | string | Int64) -> (),
 	writeFloat32: (self: Encoder, v: number) -> (),
 	writeFloat64: (self: Encoder, v: number) -> (),
 	writeString: (self: Encoder, s: string) -> (),
@@ -203,17 +203,26 @@ function EncoderImpl.writeVarint(self: Encoder, v: number)
 	self:writeVarint64(u.lo, u.hi)
 end
 
-function EncoderImpl.writeVarintInt64(self: Encoder, v: number | Int64)
+function EncoderImpl.writeVarintInt64(self: Encoder, v: number | string | Int64)
 	if type(v) == "number" then
 		self:writeVarint(v)
+	elseif type(v) == "string" then
+		local u = wire.u64FromDecimal(v)
+		self:writeVarint64(u.lo, u.hi)
 	else
 		self:writeVarint64(v.lo, v.hi)
 	end
 end
 
 function EncoderImpl.writeTag(self: Encoder, fieldNumber: number, wireType: number)
+	if fieldNumber == 0 and wireType ~= WireType.SubMsg then
+		error("Field #0 must use WireSubMsg (12)")
+	end
+	if not (wireType >= 0 and wireType <= 15 and math.floor(wireType) == wireType) then
+		error("invalid wire type: " .. tostring(wireType))
+	end
 	local pos = self._pos
-	if fieldNumber >= 0 and fieldNumber < 8 then
+	if fieldNumber >= 0 and fieldNumber < 8 and math.floor(fieldNumber) == fieldNumber then
 		if pos + 1 > self._cap then
 			ensure(self, 1)
 		end
@@ -221,7 +230,7 @@ function EncoderImpl.writeTag(self: Encoder, fieldNumber: number, wireType: numb
 		buffer.writeu8(self._buf, pos, bit32.bor(bit32.lshift(tag, 1), 1))
 		self._pos = pos + 1
 		return
-	elseif fieldNumber >= 8 and fieldNumber < 1024 then
+	elseif fieldNumber >= 8 and fieldNumber < 1024 and math.floor(fieldNumber) == fieldNumber then
 		if pos + 2 > self._cap then
 			ensure(self, 2)
 		end
@@ -230,7 +239,13 @@ function EncoderImpl.writeTag(self: Encoder, fieldNumber: number, wireType: numb
 		self._pos = pos + 2
 		return
 	end
-	if fieldNumber < 0 or fieldNumber > WireType.MaxFieldNumber then
+	if
+		not (
+			fieldNumber >= 0
+			and fieldNumber <= WireType.MaxFieldNumber
+			and math.floor(fieldNumber) == fieldNumber
+		)
+	then
 		error("field number out of range: " .. tostring(fieldNumber))
 	end
 	local lo, hi = wire.makeTagParts(fieldNumber, wireType)
@@ -242,7 +257,7 @@ function EncoderImpl.writeSint32(self: Encoder, v: number)
 	self:writeVarint64(zz, 0)
 end
 
-function EncoderImpl.writeSint64(self: Encoder, v: number | Int64)
+function EncoderImpl.writeSint64(self: Encoder, v: number | string | Int64)
 	local i = wire.toI64(v)
 	local zLo, zHi = wire.zigzag64Encode(i.lo, i.hi)
 	self:writeVarint64(zLo, zHi)
@@ -254,7 +269,7 @@ function EncoderImpl.writeFixed32(self: Encoder, v: number)
 	self._pos += 4
 end
 
-function EncoderImpl.writeFixed64(self: Encoder, v: number | Int64)
+function EncoderImpl.writeFixed64(self: Encoder, v: number | string | Int64)
 	local u = wire.toU64(v)
 	ensure(self, 8)
 	buffer.writeu32(self._buf, self._pos, u.lo)
@@ -268,7 +283,7 @@ function EncoderImpl.writeSfixed32(self: Encoder, v: number)
 	self._pos += 4
 end
 
-function EncoderImpl.writeSfixed64(self: Encoder, v: number | Int64)
+function EncoderImpl.writeSfixed64(self: Encoder, v: number | string | Int64)
 	local i = wire.toI64(v)
 	ensure(self, 8)
 	buffer.writeu32(self._buf, self._pos, i.lo)

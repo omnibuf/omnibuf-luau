@@ -278,6 +278,10 @@ local function packFloat64Fallback(v)
 		local scaled = mant * (2 ^ (53 + exp))
 		hi = math.floor(scaled / TWO32)
 		lo = math.floor(scaled % TWO32 + 0.5)
+		if lo >= TWO32 then
+			lo = 0
+			hi = hi + 1
+		end
 		hi = sign * 0x80000000 + hi
 	elseif exp >= 2047 then
 		lo = 0
@@ -286,6 +290,10 @@ local function packFloat64Fallback(v)
 		local frac = (mant * 2 - 1) * 4503599627370496
 		hi = math.floor(frac / TWO32)
 		lo = math.floor(frac % TWO32 + 0.5)
+		if lo >= TWO32 then
+			lo = 0
+			hi = hi + 1
+		end
 		hi = sign * 0x80000000 + exp * 1048576 + hi
 	end
 	return string.char(

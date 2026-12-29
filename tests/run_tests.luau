@@ -508,6 +508,239 @@ test("struct_canonical_fast_path_and_out_of_order_fallback", function()
 	assertEq(fallbackDec.label, "剣_katana")
 end)
 
+-- 10. Regression tests for security and correctness fixes
+
+test("opaque_setSubMsg_cycle_depth_and_child_validation", function()
+	-- Direct self-cycle via single-field fast path
+	local v1 = opaque.new(buffer.create(0))
+	v1:setSubMsg(1, v1)
+	assertThrows(function()
+		v1:estimatedSize()
+	end, "cycle")
+	assertThrows(function()
+		v1:marshal(false)
+	end, "cycle")
+
+	-- Indirect 2-node cycle via dirty map path
+	local a = opaque.new(buffer.create(0))
+	local b = opaque.new(buffer.create(0))
+	a:setUint32(2, 10)
+	a:setSubMsg(1, b)
+	b:setUint32(2, 20)
+	b:setSubMsg(1, a)
+	assertThrows(function()
+		a:marshal(true)
+	end, "cycle")
+
+	-- Depth > MaxNestingDepth (33 nested OpaqueViews)
+	local root = opaque.new(buffer.create(0))
+	local cur = root
+	for _ = 1, 33 do
+		local child = opaque.new(buffer.create(0))
+		cur:setSubMsg(1, child)
+		cur = child
+	end
+	assertThrows(function()
+		root:marshal(false)
+	end, "depth")
+
+	-- Validation forwarded to child OpaqueView when validate = true
+	local badChildEnc = encoder.new(16)
+	badChildEnc:writeTag(1, WireType.String)
+	badChildEnc:writeString("\xED\xA0\x80") -- invalid UTF-8 surrogate
+	local badChild = opaque.new(badChildEnc:toBuffer())
+	local parent = opaque.new(buffer.create(0))
+	parent:setSubMsg(1, badChild)
+	assertThrows(function()
+		parent:marshal(true)
+	end, "UTF-8")
+end)
+
+test("struct_64bit_map_keys_lookup_dedup_and_roundtrip", function()
+	local Map64Schema = structCodec.defineSchema("Map64", {
+		{ id = 1, name = "u64_map", kind = "map", keyKind = "uint64", valueKind = "string" },
+		{ id = 2, name = "s64_map", kind = "map", keyKind = "sint64", valueKind = "string" },
+		{ id = 3, name = "f64_map", kind = "map", keyKind = "fixed64", valueKind = "uint32" },
+		{ id = 4, name = "sf64_map", kind = "map", keyKind = "sfixed64", valueKind = "uint32" },
+	})
+
+	local maxU64Str = "18446744073709551615"
+	local minI64Str = "-9223372036854775808"
+
+	local encoded = Map64Schema:encode({
+		u64_map = {
+			["42"] = "small",
+			[maxU64Str] = "max_u64",
+		},
+		s64_map = {
+			["-1"] = "neg_one",
+			[minI64Str] = "min_i64",
+		},
+		f64_map = {
+			[wire.u64(0xFFFFFFFF, 0xFFFFFFFF)] = 99,
+		},
+		sf64_map = {
+			[-500] = 77,
+		},
+	})
+
+	local decoded = Map64Schema:decode(encoded)
+	assertEq(decoded.u64_map["42"], "small")
+	assertEq(decoded.u64_map[maxU64Str], "max_u64")
+	assertEq(decoded.s64_map["-1"], "neg_one")
+	assertEq(decoded.s64_map[minI64Str], "min_i64")
+	assertEq(decoded.f64_map[maxU64Str], 99)
+	assertEq(decoded.sf64_map["-500"], 77)
+
+	-- Re-encoding decoded map produces identical bytes
+	local reencoded = Map64Schema:encode(decoded)
+	assertTrue(wire.bufferEquals(encoded, reencoded), "64-bit map round-trip bytes match")
+
+	-- Wire duplicate keys deduplicate via last-write-wins
+	local dupEnc = encoder.new(64)
+	dupEnc:writeTag(1, WireType.Map)
+	local slot = dupEnc:reserveLen2()
+	dupEnc:writeByte(WireType.Uint)
+	dupEnc:writeByte(WireType.String)
+	dupEnc:writeVarint(2)
+	dupEnc:writeVarint64(0xFFFFFFFF, 0xFFFFFFFF)
+	dupEnc:writeString("first")
+	dupEnc:writeVarint64(0xFFFFFFFF, 0xFFFFFFFF)
+	dupEnc:writeString("second")
+	dupEnc:patchLen2(slot)
+
+	local dupDec = Map64Schema:decode(dupEnc:toBuffer())
+	assertEq(dupDec.u64_map[maxU64Str], "second")
+	local keyCount = 0
+	for _ in pairs(dupDec.u64_map) do
+		keyCount += 1
+	end
+	assertEq(keyCount, 1, "duplicate 64-bit map keys deduplicated to single entry")
+end)
+
+test("struct_encode_depth_counts_repeated_and_map_containers", function()
+	local NodeSchema: OmniBuf.Schema
+	NodeSchema = structCodec.defineSchema("DepthNode", {
+		{ id = 1, name = "id", kind = "uint32" },
+		{
+			id = 2,
+			name = "child",
+			kind = "message",
+			subSchema = function()
+				return NodeSchema
+			end,
+		},
+		{
+			id = 3,
+			name = "list",
+			kind = "repeated",
+			elementKind = "message",
+			subSchema = function()
+				return NodeSchema
+			end,
+		},
+		{
+			id = 4,
+			name = "table_map",
+			kind = "map",
+			keyKind = "string",
+			valueKind = "message",
+			subSchema = function()
+				return NodeSchema
+			end,
+		},
+		{ id = 5, name = "nums", kind = "repeated", elementKind = "uint32" },
+	})
+
+	-- Build a chain of 16 repeated-message levels (each adds depth + 2 = 32, valid)
+	local leaf: { [string]: any } = { id = 1 }
+	local cur = leaf
+	for _ = 1, 16 do
+		cur = { list = { cur } }
+	end
+	local validBuf = NodeSchema:encode(cur)
+	decoder.validatePacket(validBuf)
+
+	-- One more repeated-message level hits depth 34 > 32
+	local tooDeepList = { list = { cur } }
+	assertThrows(function()
+		NodeSchema:encode(tooDeepList)
+	end, "depth")
+
+	-- Map of messages at 17 levels hits depth 34 > 32
+	local curMap: { [string]: any } = { id = 1 }
+	for _ = 1, 17 do
+		curMap = { table_map = { k = curMap } }
+	end
+	assertThrows(function()
+		NodeSchema:encode(curMap)
+	end, "depth")
+
+	-- Scalar repeated array at depth 32 pushes container to depth 33 > 32
+	local scalarLeaf: { [string]: any } = { nums = { 1 } }
+	local deepScalar = scalarLeaf
+	for _ = 1, 32 do
+		deepScalar = { child = deepScalar }
+	end
+	assertThrows(function()
+		NodeSchema:encode(deepScalar)
+	end, "depth")
+end)
+
+test("encoder_writeTag_field0_and_range_validation", function()
+	local enc = encoder.new(16)
+	-- Field #0 with WireSubMsg is allowed
+	enc:writeTag(0, WireType.SubMsg)
+	assertEq(enc:length(), 1)
+
+	-- Field #0 with non-SubMsg wire type must fail
+	assertThrows(function()
+		enc:writeTag(0, WireType.Uint)
+	end, "Field #0")
+
+	-- Out-of-range field numbers must fail
+	assertThrows(function()
+		enc:writeTag(-1, WireType.Uint)
+	end, "out of range")
+	assertThrows(function()
+		enc:writeTag(WireType.MaxFieldNumber + 1, WireType.Uint)
+	end, "out of range")
+end)
+
+test("low_fixes_datastore_max_bytes_field0_limit_and_base64_padding", function()
+	local SmallSchema = structCodec.defineSchema("Small", {
+		{ id = 1, name = "name", kind = "string" },
+	})
+	-- Oversized DataStore payload rejected before base64Decode
+	local bigPayload = string.rep("A", 1024)
+	assertThrows(function()
+		structCodec.decodeFromDataStore(SmallSchema, bigPayload, { maxMessageBytes = 16 })
+	end, "maximum allowed size")
+
+	-- readField0SchemaMeta enforces maxMessageBytes
+	local enc = encoder.new(64)
+	enc:writeSchemaMeta({
+		typeName = "Test",
+		fields = { [1] = "hello_world_field" },
+		children = {},
+	})
+	local pkt = enc:toBuffer()
+	assertThrows(function()
+		decoder.readField0SchemaMeta(pkt, { maxMessageBytes = 4 })
+	end, "maxMessageBytes")
+
+	-- base64Decode rejects '=' padding in non-final 4-char blocks
+	assertThrows(function()
+		wire.base64Decode("AA==AAAA")
+	end, "padding")
+	assertThrows(function()
+		wire.base64Decode("AAA=AAAA")
+	end, "padding")
+	assertThrows(function()
+		wire.base64Decode("AA=A")
+	end, "padding")
+end)
+
 print(string.format("Luau unit tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	error("unit test suite failed")

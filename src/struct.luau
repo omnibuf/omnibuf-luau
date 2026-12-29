@@ -271,6 +271,9 @@ local function encodeIntoInternal(
 				local f = sorted[idx]
 				local list = val :: { any }
 				if #list > 0 or f.preserveEmpty then
+					if depth + 1 > WireType.MaxNestingDepth then
+						error("message encoding depth exceeded limit")
+					end
 					local elemKind = f.elementKind :: FieldKind
 					enc:writeTag(fnum, WireType.Array)
 					local slot = enc:reserveLen2()
@@ -315,7 +318,7 @@ local function encodeIntoInternal(
 									enc,
 									item :: { [string]: any },
 									deterministicMaps,
-									depth + 1
+									depth + 2
 								)
 							end
 							enc:patchLen2(itemSlot)
@@ -333,6 +336,9 @@ local function encodeIntoInternal(
 					table.insert(keys, k)
 				end
 				if #keys > 0 or f.preserveEmpty then
+					if depth + 1 > WireType.MaxNestingDepth then
+						error("message encoding depth exceeded limit")
+					end
 					local kKind = f.keyKind :: FieldKind
 					local vKind = f.valueKind :: FieldKind
 					if deterministicMaps then
@@ -407,7 +413,7 @@ local function encodeIntoInternal(
 									enc,
 									mv :: { [string]: any },
 									deterministicMaps,
-									depth + 1
+									depth + 2
 								)
 							end
 							enc:patchLen2(mSlot)
@@ -981,15 +987,30 @@ local function decodeBodyInternal(
 						dst[prop] = tbl
 					end
 					for _ = 1, count do
-						local k = readCollectionValue(
-							body,
-							kKind,
-							nil,
-							nextDepth,
-							maxDepth,
-							budget,
-							decodeBodyInternal
-						)
+						local k: any
+						if kKind == "uint64" then
+							local kv = body:readUint64()
+							k = wire.u64ToDecimal(kv.lo, kv.hi)
+						elseif kKind == "sint64" then
+							local kv = body:readSint64()
+							k = wire.i64ToDecimal(kv.lo, kv.hi)
+						elseif kKind == "fixed64" then
+							local kv = body:readFixed64()
+							k = wire.u64ToDecimal(kv.lo, kv.hi)
+						elseif kKind == "sfixed64" then
+							local kv = body:readSfixed64()
+							k = wire.i64ToDecimal(kv.lo, kv.hi)
+						else
+							k = readCollectionValue(
+								body,
+								kKind,
+								nil,
+								nextDepth,
+								maxDepth,
+								budget,
+								decodeBodyInternal
+							)
+						end
 						local v = readCollectionValue(
 							body,
 							vKind,
@@ -1193,6 +1214,16 @@ function structModule.decodeFromDataStore(
 	payload: string,
 	options: DecodeOptions?
 ): { [string]: any }
+	local maxRaw = if options ~= nil and options.maxMessageBytes ~= nil
+		then options.maxMessageBytes
+		else DATASTORE_MAX_BYTES
+	if maxRaw < 0 then
+		error("maxMessageBytes must be non-negative")
+	end
+	local maxB64 = math.ceil(maxRaw / 3) * 4
+	if #payload > DATASTORE_MAX_BYTES or #payload > maxB64 then
+		error("DataStore payload exceeds maximum allowed size")
+	end
 	local raw = wire.base64Decode(payload)
 	return schema:decode(raw, options)
 end

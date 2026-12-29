@@ -122,16 +122,20 @@ function wire.i64FromNumber(n: number): Int64
 	return v
 end
 
-function wire.toU64(v: number | Int64): Int64
+function wire.toU64(v: number | string | Int64): Int64
 	if type(v) == "number" then
 		return wire.u64FromNumber(v)
+	elseif type(v) == "string" then
+		return wire.u64FromDecimal(v)
 	end
 	return { lo = bit32.band(v.lo, 0xFFFFFFFF), hi = bit32.band(v.hi, 0xFFFFFFFF), signed = false }
 end
 
-function wire.toI64(v: number | Int64): Int64
+function wire.toI64(v: number | string | Int64): Int64
 	if type(v) == "number" then
 		return wire.i64FromNumber(v)
+	elseif type(v) == "string" then
+		return wire.i64FromDecimal(v)
 	end
 	return { lo = bit32.band(v.lo, 0xFFFFFFFF), hi = bit32.band(v.hi, 0xFFFFFFFF), signed = true }
 end
@@ -236,6 +240,9 @@ function wire.i64ToDecimal(lo: number, hi: number): string
 end
 
 function wire.u64FromDecimal(s: string): Int64
+	if #s == 0 then
+		error("invalid unsigned 64-bit decimal string: " .. s)
+	end
 	local lo = 0
 	local hi = 0
 	for i = 1, #s do
@@ -656,12 +663,16 @@ function wire.base64Decode(s: string): buffer
 		pad += 1
 	end
 	if len >= 2 and string.byte(s, len - 1) == 61 then
+		if pad == 0 then
+			error("invalid base64 padding")
+		end
 		pad += 1
 	end
 	local outLen = math.floor(len / 4) * 3 - pad
 	local out = buffer.create(outLen)
 	local o = 0
 	for i = 1, len, 4 do
+		local isLast = (i + 3 == len)
 		local c0 = string.byte(s, i)
 		local c1 = string.byte(s, i + 1)
 		local c2 = string.byte(s, i + 2)
@@ -671,8 +682,24 @@ function wire.base64Decode(s: string): buffer
 		if v0 == nil or v1 == nil then
 			error("invalid base64 character")
 		end
-		local v2 = if c2 == 61 then 0 else B64_DEC[c2]
-		local v3 = if c3 == 61 then 0 else B64_DEC[c3]
+		local v2: number?
+		if c2 == 61 then
+			if not isLast or c3 ~= 61 then
+				error("invalid base64 padding")
+			end
+			v2 = 0
+		else
+			v2 = B64_DEC[c2]
+		end
+		local v3: number?
+		if c3 == 61 then
+			if not isLast then
+				error("invalid base64 padding")
+			end
+			v3 = 0
+		else
+			v3 = B64_DEC[c3]
+		end
 		if v2 == nil or v3 == nil then
 			error("invalid base64 character")
 		end

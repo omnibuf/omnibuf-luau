@@ -155,6 +155,119 @@ test("omnibuf_lua54_rejects_reserved_varint_and_invalid_utf8", function()
 	assertEq(compat.isBuffer(badUtf8), true)
 end)
 
+test("omnibuf_lua54_writeTag_validation", function()
+	local enc = omnibuf.Encoder.new()
+	enc:writeTag(0, WireType.SubMsg)
+	assertEq(enc:length(), 1)
+
+	local okBadF0 = pcall(function()
+		enc:writeTag(0, WireType.Uint)
+	end)
+	assertEq(okBadF0, false, "Field #0 non-SubMsg rejected")
+
+	local okNeg = pcall(function()
+		enc:writeTag(-1, WireType.Uint)
+	end)
+	assertEq(okNeg, false, "negative field number rejected")
+
+	local okMax = pcall(function()
+		enc:writeTag(WireType.MaxFieldNumber + 1, WireType.Uint)
+	end)
+	assertEq(okMax, false, "field number > MaxFieldNumber rejected")
+end)
+
+test("omnibuf_lua54_validatePacket_and_collections", function()
+	-- Valid packet with array and map
+	local enc = omnibuf.Encoder.new()
+	enc:writeTag(1, WireType.Array)
+	local aSlot = enc:reserveLen2()
+	enc:writeByte(WireType.BoolFalse)
+	enc:writeVarint(2)
+	enc:writeByte(0)
+	enc:writeByte(1)
+	enc:patchLen2(aSlot)
+
+	enc:writeTag(2, WireType.Map)
+	local mSlot = enc:reserveLen2()
+	enc:writeByte(WireType.String)
+	enc:writeByte(WireType.Uint)
+	enc:writeVarint(1)
+	enc:writeString("k")
+	enc:writeVarint(99)
+	enc:patchLen2(mSlot)
+
+	local validPkt = enc:toBuffer()
+	omnibuf.validatePacket(validPkt)
+
+	-- Verify readArrayHeader, readCollectionBool, readMapHeader directly
+	local dec = omnibuf.Decoder.new(validPkt)
+	local f1, w1 = dec:readTag()
+	assertEq(f1, 1)
+	assertEq(w1, WireType.Array)
+	local aLen = dec:readCheckedLength()
+	local aBody = dec:subReader(dec.pos, dec.pos + aLen)
+	local elemWt, aCount = aBody:readArrayHeader()
+	assertEq(elemWt, WireType.BoolFalse)
+	assertEq(aCount, 2)
+	assertEq(aBody:readCollectionBool(), false)
+	assertEq(aBody:readCollectionBool(), true)
+	dec.pos = dec.pos + aLen
+
+	local f2, w2 = dec:readTag()
+	assertEq(f2, 2)
+	assertEq(w2, WireType.Map)
+	local mLen = dec:readCheckedLength()
+	local mBody = dec:subReader(dec.pos, dec.pos + mLen)
+	local kWt, vWt, mCount = mBody:readMapHeader()
+	assertEq(kWt, WireType.String)
+	assertEq(vWt, WireType.Uint)
+	assertEq(mCount, 1)
+
+	-- Invalid collection bool byte must fail validatePacket
+	local badBool = omnibuf.Encoder.new()
+	badBool:writeTag(1, WireType.Array)
+	local bSlot = badBool:reserveLen2()
+	badBool:writeByte(WireType.BoolFalse)
+	badBool:writeVarint(1)
+	badBool:writeByte(2)
+	badBool:patchLen2(bSlot)
+	local okBool = pcall(function()
+		omnibuf.validatePacket(badBool:toBuffer())
+	end)
+	assertEq(okBool, false, "non-canonical bool rejected")
+
+	-- Trailing bytes in empty array must fail validatePacket
+	local badTrail = omnibuf.Encoder.new()
+	badTrail:writeTag(1, WireType.Array)
+	local tSlot = badTrail:reserveLen2()
+	badTrail:writeByte(WireType.Uint)
+	badTrail:writeVarint(0)
+	badTrail:writeByte(0xFF)
+	badTrail:patchLen2(tSlot)
+	local okTrail = pcall(function()
+		omnibuf.validatePacket(badTrail:toBuffer())
+	end)
+	assertEq(okTrail, false, "empty array trailing bytes rejected")
+
+	-- Depth 33 SubMsg must fail validatePacket
+	local cur = buffer.create(0)
+	for _ = 1, 33 do
+		local dEnc = omnibuf.Encoder.new()
+		dEnc:writeTag(1, WireType.SubMsg)
+		dEnc:writeVarint(buffer.len(cur))
+		if buffer.len(cur) > 0 then
+			for i = 0, buffer.len(cur) - 1 do
+				dEnc:writeByte(buffer.readu8(cur, i))
+			end
+		end
+		cur = dEnc:toBuffer()
+	end
+	local okDepth = pcall(function()
+		omnibuf.validatePacket(cur)
+	end)
+	assertEq(okDepth, false, "depth 33 rejected")
+end)
+
 print(string.format("Lua 5.4+ compat tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	error("Lua 5.4+ compat tests failed")

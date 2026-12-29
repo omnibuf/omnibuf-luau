@@ -425,7 +425,24 @@ local function readSubMsgString(
 	return buffer.readstring(src, strStart, strLen)
 end
 
-local function emitPatchEntry(enc: encoder.Encoder, fieldNumber: number, entry: any)
+local estimatedSizeInternal: (self: OpaqueView, depth: number, visiting: { [OpaqueView]: boolean }) -> number
+
+local marshalIntoInternal: (
+	self: OpaqueView,
+	enc: encoder.Encoder,
+	doValidate: boolean,
+	depth: number,
+	visiting: { [OpaqueView]: boolean }
+) -> ()
+
+local function emitPatchEntry(
+	enc: encoder.Encoder,
+	fieldNumber: number,
+	entry: any,
+	depth: number,
+	visiting: { [OpaqueView]: boolean },
+	doValidate: boolean
+)
 	if entry == false then
 		return
 	elseif typeof(entry) == "buffer" then
@@ -443,8 +460,8 @@ local function emitPatchEntry(enc: encoder.Encoder, fieldNumber: number, entry: 
 		elseif kind == 3 then
 			local child = entry.child :: OpaqueView
 			enc:writeTag(fieldNumber, WireType.SubMsg)
-			local handle = enc:reserveLenAuto(child:estimatedSize())
-			child:marshalInto(enc, false)
+			local handle = enc:reserveLenAuto(estimatedSizeInternal(child, depth + 1, visiting))
+			marshalIntoInternal(child, enc, doValidate, depth + 1, visiting)
 			enc:patchLenAuto(handle)
 		end
 	end
@@ -457,7 +474,10 @@ local function emitSinglePatch(
 	numVal: number,
 	strVal: string,
 	bufVal: buffer?,
-	childVal: OpaqueView?
+	childVal: OpaqueView?,
+	depth: number,
+	visiting: { [OpaqueView]: boolean },
+	doValidate: boolean
 )
 	if kind == 1 then
 		enc:writeTag(fieldNumber, WireType.Uint)
@@ -467,8 +487,8 @@ local function emitSinglePatch(
 		enc:writeString(strVal)
 	elseif kind == 3 and childVal ~= nil then
 		enc:writeTag(fieldNumber, WireType.SubMsg)
-		local handle = enc:reserveLenAuto(childVal:estimatedSize())
-		childVal:marshalInto(enc, false)
+		local handle = enc:reserveLenAuto(estimatedSizeInternal(childVal, depth + 1, visiting))
+		marshalIntoInternal(childVal, enc, doValidate, depth + 1, visiting)
 		enc:patchLenAuto(handle)
 	elseif kind == 4 and bufVal ~= nil then
 		if buffer.len(bufVal) > 0 then
@@ -488,7 +508,9 @@ local function spliceSingleIntoEncoder(
 	bufVal: buffer?,
 	childVal: OpaqueView?,
 	enc: encoder.Encoder,
-	validate: boolean
+	validate: boolean,
+	depth: number,
+	visiting: { [OpaqueView]: boolean }
 )
 	if validate then
 		if startOffset == 0 and endOffset == buffer.len(src) then
@@ -598,7 +620,18 @@ local function spliceSingleIntoEncoder(
 			end
 			if not emitted then
 				emitted = true
-				emitSinglePatch(enc, targetField, kind, numVal, strVal, bufVal, childVal)
+				emitSinglePatch(
+					enc,
+					targetField,
+					kind,
+					numVal,
+					strVal,
+					bufVal,
+					childVal,
+					depth,
+					visiting,
+					validate
+				)
 			end
 			copyStart = fieldEnd
 		end
@@ -609,7 +642,18 @@ local function spliceSingleIntoEncoder(
 		enc:writeRawBuffer(src, copyStart, endOffset - copyStart)
 	end
 	if not emitted then
-		emitSinglePatch(enc, targetField, kind, numVal, strVal, bufVal, childVal)
+		emitSinglePatch(
+			enc,
+			targetField,
+			kind,
+			numVal,
+			strVal,
+			bufVal,
+			childVal,
+			depth,
+			visiting,
+			validate
+		)
 	end
 end
 
@@ -619,7 +663,9 @@ local function spliceIntoEncoder(
 	endOffset: number,
 	patchMap: { [number]: any },
 	enc: encoder.Encoder,
-	validate: boolean
+	validate: boolean,
+	depth: number,
+	visiting: { [OpaqueView]: boolean }
 )
 	if validate then
 		if startOffset == 0 and endOffset == buffer.len(src) then
@@ -663,7 +709,7 @@ local function spliceIntoEncoder(
 			end
 			if not emitted[fnum] then
 				emitted[fnum] = true
-				emitPatchEntry(enc, fnum, patch)
+				emitPatchEntry(enc, fnum, patch, depth, visiting, validate)
 			end
 			copyStart = fieldEnd
 		end
@@ -685,7 +731,7 @@ local function spliceIntoEncoder(
 		for _, fnum in ipairs(remaining) do
 			local patch = patchMap[fnum]
 			if patch ~= nil then
-				emitPatchEntry(enc, fnum, patch)
+				emitPatchEntry(enc, fnum, patch, depth, visiting, validate)
 			end
 		end
 	end
@@ -702,7 +748,7 @@ local function spliceFields(src: buffer, patches: { FieldPatch }, validate: bool
 		end
 	end
 	local enc = encoder.new(buffer.len(src) + 64)
-	spliceIntoEncoder(src, 0, buffer.len(src), patchMap, enc, doValidate)
+	spliceIntoEncoder(src, 0, buffer.len(src), patchMap, enc, doValidate, 0, {})
 	return enc:toBuffer()
 end
 
@@ -758,15 +804,24 @@ function OpaqueImpl.new(buf: buffer, offset: number?, endPos: number?): OpaqueVi
 	return self :: OpaqueView
 end
 
-function OpaqueImpl.estimatedSize(self: OpaqueView): number
+estimatedSizeInternal = function(
+	self: OpaqueView,
+	depth: number,
+	visiting: { [OpaqueView]: boolean }
+): number
+	if depth > WireType.MaxNestingDepth or visiting[self] then
+		error("OpaqueView cycle or nesting depth limit exceeded")
+	end
+	visiting[self] = true
 	local base = self._endPos - self._offset
 	local kind = self._singleKind
+	local result: number
 	if kind == 2 then
-		return base + #self._singleStr + 8
+		result = base + #self._singleStr + 8
 	elseif kind == 3 and self._singleChild ~= nil then
-		return base + self._singleChild:estimatedSize() + 8
+		result = base + estimatedSizeInternal(self._singleChild, depth + 1, visiting) + 8
 	elseif kind == 4 and self._singleBuf ~= nil then
-		return base + buffer.len(self._singleBuf)
+		result = base + buffer.len(self._singleBuf)
 	elseif self._dirty ~= nil then
 		local extra = 0
 		for _, v in pairs(self._dirty) do
@@ -776,13 +831,20 @@ function OpaqueImpl.estimatedSize(self: OpaqueView): number
 				if v._pkind == 2 then
 					extra += #(v.str :: string) + 8
 				elseif v._pkind == 3 then
-					extra += (v.child :: OpaqueView):estimatedSize() + 8
+					extra += estimatedSizeInternal(v.child :: OpaqueView, depth + 1, visiting) + 8
 				end
 			end
 		end
-		return base + extra
+		result = base + extra
+	else
+		result = base + 16
 	end
-	return base + 16
+	visiting[self] = nil
+	return result
+end
+
+function OpaqueImpl.estimatedSize(self: OpaqueView): number
+	return estimatedSizeInternal(self, 0, {})
 end
 
 function OpaqueImpl.getUint32(self: OpaqueView, fieldNumber: number, defaultVal: number?): number
@@ -1101,10 +1163,29 @@ function OpaqueImpl.clearPatches(self: OpaqueView)
 	self._dirty = nil
 end
 
-function OpaqueImpl.marshalInto(self: OpaqueView, enc: encoder.Encoder, validate: boolean?)
-	local doValidate = if validate == nil then false else validate
+marshalIntoInternal = function(
+	self: OpaqueView,
+	enc: encoder.Encoder,
+	doValidate: boolean,
+	depth: number,
+	visiting: { [OpaqueView]: boolean }
+)
+	if depth > WireType.MaxNestingDepth or visiting[self] then
+		error("OpaqueView cycle or nesting depth limit exceeded")
+	end
+	visiting[self] = true
 	if self._dirty ~= nil then
-		spliceIntoEncoder(self.rawBuffer, self._offset, self._endPos, self._dirty, enc, doValidate)
+		spliceIntoEncoder(
+			self.rawBuffer,
+			self._offset,
+			self._endPos,
+			self._dirty,
+			enc,
+			doValidate,
+			depth,
+			visiting
+		)
+		visiting[self] = nil
 		return
 	end
 	local sf = self._singleField
@@ -1120,8 +1201,11 @@ function OpaqueImpl.marshalInto(self: OpaqueView, enc: encoder.Encoder, validate
 			self._singleBuf,
 			self._singleChild,
 			enc,
-			doValidate
+			doValidate,
+			depth,
+			visiting
 		)
+		visiting[self] = nil
 		return
 	end
 	if doValidate then
@@ -1140,10 +1224,16 @@ function OpaqueImpl.marshalInto(self: OpaqueView, enc: encoder.Encoder, validate
 		end
 	end
 	enc:writeRawBuffer(self.rawBuffer, self._offset, self._endPos - self._offset)
+	visiting[self] = nil
+end
+
+function OpaqueImpl.marshalInto(self: OpaqueView, enc: encoder.Encoder, validate: boolean?)
+	local doValidate = if validate == nil then false else validate
+	marshalIntoInternal(self, enc, doValidate, 0, {})
 end
 
 function OpaqueImpl.marshal(self: OpaqueView, validate: boolean?): buffer
-	local enc = encoder.new(self:estimatedSize() + 32)
+	local enc = encoder.new(estimatedSizeInternal(self, 0, {}) + 32)
 	self:marshalInto(enc, validate)
 	return enc:toBuffer()
 end
