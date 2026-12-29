@@ -82,8 +82,8 @@ jobs:
             echo "WALLY_API_KEY not configured; skipping Wally publish"
             exit 0
           fi
-          mise exec github:UpliftGames/wally@0.3.2 -- wally login --token "$WALLY_API_KEY"
-          mise exec github:UpliftGames/wally@0.3.2 -- wally publish
+          wally login --token "$WALLY_API_KEY"
+          wally publish
 
       - name: Publish to Pesde (Luau / Roblox / Lune)
         env:
@@ -94,7 +94,8 @@ jobs:
             echo "PESDE_TOKEN not configured; skipping Pesde publish"
             exit 0
           fi
-          mise exec github:pesde-pkg/pesde@0.7.0-rc.7 -- pesde publish --yes
+          pesde auth login --token "$PESDE_TOKEN"
+          pesde publish --yes
 
       - name: Publish to LuaRocks (Lua 5.4 / Love2D)
         env:
@@ -105,7 +106,7 @@ jobs:
             echo "LUAROCKS_API_KEY not configured; skipping LuaRocks publish"
             exit 0
           fi
-          sudo apt-get update && sudo apt-get install -y lua5.4 luarocks
+          sudo apt-get update && sudo apt-get install -y lua5.4 luarocks lua-dkjson
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           ROCKSPEC="rockspecs/omnibuf-${VER}-1.rockspec"

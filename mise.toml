@@ -1,4 +1,6 @@
 [tools]
+"github:UpliftGames/wally" = "0.3.2"
+"github:pesde-pkg/pesde" = "0.7.6+registry.0.2.4"
 just = "1.60.0"
 luau = "0.751"
 stylua = "2.7.0"

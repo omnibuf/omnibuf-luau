@@ -6,9 +6,13 @@ repository = "https://github.com/omnibuf/omnibuf-luau"
 license = "Apache-2.0"
 includes = [
   "src/**",
+  "pesde.toml",
   "LICENSE",
   "README.md",
 ]
+
+[indices]
+default = "https://github.com/pesde-pkg/index"
 
 [target]
 environment = "luau"
