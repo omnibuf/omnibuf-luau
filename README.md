@@ -1,6 +1,9 @@
 # omnibuf-luau
 
 [![CI](https://github.com/omnibuf/omnibuf-luau/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omnibuf/omnibuf-luau/actions/workflows/ci.yml?query=branch%3Amain)
+[![Pesde](https://img.shields.io/badge/pesde-omnibuf%2Fomnibuf-FF6B35)](https://pesde.dev/packages/omnibuf/omnibuf)
+[![LuaRocks](https://img.shields.io/luarocks/v/sudorandom/omnibuf?label=LuaRocks&color=2C2D72)](https://luarocks.org/modules/sudorandom/omnibuf)
+[![GitHub Release](https://img.shields.io/github/v/release/omnibuf/omnibuf-luau)](https://github.com/omnibuf/omnibuf-luau/releases/latest)
 [![OmniBuf Spec: v1 DRAFT-1](https://img.shields.io/badge/OmniBuf%20Spec-v1%20DRAFT--1-FF4F18)](https://omnibuf.com/spec)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-omnibuf.com-111111?style=flat&labelColor=111111&color=D4FF33)](https://omnibuf.com/luau)
