@@ -691,9 +691,13 @@ local function tryCanonicalFastDecode(
 						return false
 					end
 					budget:consume(cnt)
-					local list = table.create(cnt, 0)
-					local decoded, cur =
-						wire.decode1BVarintsUint32SWAR(buf, bp, bodyEnd, list, 1, cnt)
+					local list: { number } = table.create(cnt) :: any
+					local decoded = 0
+					local cur = bp
+					if cnt >= 4 and bit32.band(buffer.readu8(buf, bp), 1) ~= 0 then
+						decoded, cur =
+							wire.decode1BVarintsUint32SWAR(buf, bp, bodyEnd, list, 1, cnt)
+					end
 					for j = decoded + 1, cnt do
 						local v, _, nbp = tryReadVarint64(buf, cur, bodyEnd)
 						if v == nil then
@@ -712,7 +716,8 @@ local function tryCanonicalFastDecode(
 						return false
 					end
 					budget:consume(cnt)
-					local list = table.create(cnt, "")
+					local bodyAscii = wire.isAsciiSWAR(buf, bp, bodyEnd - bp)
+					local list: { string } = table.create(cnt) :: any
 					local cur = bp
 					for j = 1, cnt do
 						local sl, sh, nbp = tryReadVarint64(buf, cur, bodyEnd)
@@ -723,7 +728,7 @@ local function tryCanonicalFastDecode(
 							list[j] = ""
 							cur = nbp
 						else
-							if not wire.isAsciiSWAR(buf, nbp, sl) then
+							if not bodyAscii and not wire.isAsciiSWAR(buf, nbp, sl) then
 								return false
 							end
 							budget:consumeBytes(sl)
@@ -746,7 +751,7 @@ local function tryCanonicalFastDecode(
 					end
 					budget:consume(cnt)
 					local subSchema = (subSchemas[idx] :: () -> Schema)()
-					local list: { any } = {}
+					local list: { any } = table.create(cnt)
 					local cur = bp
 					for j = 1, cnt do
 						local ml, mh, nbp = tryReadVarint64(buf, cur, bodyEnd)

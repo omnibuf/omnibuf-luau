@@ -1,5 +1,5 @@
 name = "omnibuf/omnibuf"
-version = "0.1.0"
+version = "0.1.1"
 description = "Luau implementation of the OmniBuf v1 DRAFT-1 binary wire specification for Roblox, Lune, Love2D, and Defold."
 authors = ["Kevin McDonald"]
 repository = "https://github.com/omnibuf/omnibuf-luau"

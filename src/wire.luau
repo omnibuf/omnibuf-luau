@@ -330,32 +330,49 @@ end
 -- 32-bit SWAR bulk primitives (modeled on omnibuf-go/wire/simd_swar.go)
 
 function wire.isAsciiSWAR(buf: buffer, offset: number, length: number): boolean
-	local i = offset
-	local endPos = offset + length
-	while i + 16 <= endPos do
-		local w0 = buffer.readu32(buf, i)
-		local w1 = buffer.readu32(buf, i + 4)
-		local w2 = buffer.readu32(buf, i + 8)
-		local w3 = buffer.readu32(buf, i + 12)
-		if bit32.btest(bit32.bor(w0, w1, w2, w3), 0x80808080) then
-			return false
+	if length >= 16 then
+		local endPos = offset + length
+		local w = bit32.bor(
+			bit32.bor(buffer.readu32(buf, offset), buffer.readu32(buf, offset + 4)),
+			bit32.bor(buffer.readu32(buf, offset + 8), buffer.readu32(buf, offset + 12))
+		)
+		local lim = endPos - 16
+		local i = offset + 16
+		while i < lim do
+			w = bit32.bor(
+				w,
+				bit32.bor(
+					bit32.bor(buffer.readu32(buf, i), buffer.readu32(buf, i + 4)),
+					bit32.bor(buffer.readu32(buf, i + 8), buffer.readu32(buf, i + 12))
+				)
+			)
+			i += 16
 		end
-		i += 16
-	end
-	while i + 4 <= endPos do
-		if bit32.btest(buffer.readu32(buf, i), 0x80808080) then
-			return false
+		if lim > offset then
+			w = bit32.bor(
+				w,
+				bit32.bor(
+					bit32.bor(buffer.readu32(buf, lim), buffer.readu32(buf, lim + 4)),
+					bit32.bor(buffer.readu32(buf, lim + 8), buffer.readu32(buf, lim + 12))
+				)
+			)
 		end
-		i += 4
+		return bit32.band(w, 0x80808080) == 0
+	elseif length >= 4 then
+		local endPos = offset + length
+		local w = bit32.bor(buffer.readu32(buf, offset), buffer.readu32(buf, endPos - 4))
+		if length > 8 then
+			w = bit32.bor(
+				w,
+				bit32.bor(buffer.readu32(buf, offset + 4), buffer.readu32(buf, endPos - 8))
+			)
+		end
+		return bit32.band(w, 0x80808080) == 0
 	end
-	if i < endPos and length >= 4 then
-		return not bit32.btest(buffer.readu32(buf, endPos - 4), 0x80808080)
-	end
-	while i < endPos do
+	for i = offset, offset + length - 1 do
 		if buffer.readu8(buf, i) >= 0x80 then
 			return false
 		end
-		i += 1
 	end
 	return true
 end

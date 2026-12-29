@@ -13,22 +13,22 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1249,
-          "opsPerSec": 800641,
+          "nsPerOp": 1220,
+          "opsPerSec": 819672,
           "wireBytes": 365,
           "highlight": true,
           "baseline": true
         },
         {
-          "name": "Protobuf (Luau LEB128 Wire)",
-          "nsPerOp": 4527,
-          "opsPerSec": 220897,
+          "name": "Protobuf (protoc-gen-luau)",
+          "nsPerOp": 11413,
+          "opsPerSec": 87619,
           "wireBytes": 341
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 7279,
-          "opsPerSec": 137382,
+          "nsPerOp": 5934,
+          "opsPerSec": 168520,
           "wireBytes": 803
         }
       ]
@@ -40,20 +40,20 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1972,
-          "opsPerSec": 507099,
+          "nsPerOp": 1201,
+          "opsPerSec": 832639,
           "highlight": true,
           "baseline": true
         },
         {
-          "name": "Protobuf (Luau LEB128 Wire)",
-          "nsPerOp": 2500,
-          "opsPerSec": 400000
+          "name": "Protobuf (protoc-gen-luau)",
+          "nsPerOp": 13117,
+          "opsPerSec": 76237
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 20102,
-          "opsPerSec": 49746
+          "nsPerOp": 18821,
+          "opsPerSec": 53132
         }
       ]
     },
@@ -64,20 +64,20 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 462,
-          "opsPerSec": 2164502,
+          "nsPerOp": 447,
+          "opsPerSec": 2237136,
           "highlight": true,
           "baseline": true
         },
         {
-          "name": "Protobuf (Luau LEB128 Wire)",
-          "nsPerOp": 3246,
-          "opsPerSec": 308071
+          "name": "Protobuf (protoc-gen-luau)",
+          "nsPerOp": 13004,
+          "opsPerSec": 76899
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 29861,
-          "opsPerSec": 33488
+          "nsPerOp": 18838,
+          "opsPerSec": 53084
         }
       ]
     },
@@ -88,20 +88,20 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1198,
-          "opsPerSec": 834725,
+          "nsPerOp": 746,
+          "opsPerSec": 1340483,
           "highlight": true,
           "baseline": true
         },
         {
-          "name": "Protobuf (Luau LEB128 Wire)",
-          "nsPerOp": 6702,
-          "opsPerSec": 149209
+          "name": "Protobuf (protoc-gen-luau)",
+          "nsPerOp": 24713,
+          "opsPerSec": 40465
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 25788,
-          "opsPerSec": 38778
+          "nsPerOp": 25589,
+          "opsPerSec": 39079
         }
       ]
     },
@@ -112,22 +112,22 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1742,
-          "opsPerSec": 574053,
+          "nsPerOp": 1766,
+          "opsPerSec": 566251,
           "wireBytes": 39255,
           "highlight": true,
           "baseline": true
         },
         {
-          "name": "Protobuf (Luau LEB128 Wire)",
-          "nsPerOp": 4825,
-          "opsPerSec": 207254,
+          "name": "Protobuf (protoc-gen-luau)",
+          "nsPerOp": 73119,
+          "opsPerSec": 13676,
           "wireBytes": 39227
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 297171,
-          "opsPerSec": 3365,
+          "nsPerOp": 266584,
+          "opsPerSec": 3751,
           "wireBytes": 39681
         }
       ]
@@ -139,22 +139,22 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1960,
-          "opsPerSec": 510204,
+          "nsPerOp": 1690,
+          "opsPerSec": 591716,
           "wireBytes": 21927,
           "highlight": true,
           "baseline": true
         },
         {
-          "name": "Protobuf (Luau LEB128 Wire)",
-          "nsPerOp": 28022,
-          "opsPerSec": 35686,
+          "name": "Protobuf (protoc-gen-luau)",
+          "nsPerOp": 132331,
+          "opsPerSec": 7557,
           "wireBytes": 21923
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 256601,
-          "opsPerSec": 3897,
+          "nsPerOp": 240208,
+          "opsPerSec": 4163,
           "wireBytes": 23914
         }
       ]

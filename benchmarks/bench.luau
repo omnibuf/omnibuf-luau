@@ -3,15 +3,15 @@
 --!optimize 2
 -- Reproducible PeerUpdate benchmark suite comparing:
 --   1. OmniBuf (Luau buffer) with canonical fast path, SWAR, and Opaque splicing
---   2. Protobuf (Luau LEB128 Wire)
+--   2. Protobuf (protoc-gen-luau) generated from omnibuf.bench.PeerUpdate
 --   3. JSON (Luau)
 --
 -- Writes canonical OmniBuf benchmark JSON to stdout so `just bench` captures it
 -- into testdata/benchmarks.json.
 
 local OmniBuf = require("../src")
+local pbPeer: any = require("./proto_gen/omnibuf/bench/peer")
 
-local wire = OmniBuf.wire
 local WireType = OmniBuf.WireType
 local encoder = OmniBuf.encoder
 local decoder = OmniBuf.decoder
@@ -132,6 +132,39 @@ local function createManyNeighborsPeerUpdate(): PeerUpdate
 	return p
 end
 
+local function toPbPeerUpdate(p: PeerUpdate): any
+	local nbs: { any } = table.create(#p.neighbors)
+	for i = 1, #p.neighbors do
+		local nb = p.neighbors[i]
+		nbs[i] = pbPeer.Neighbor.new({
+			peer_asn = nb.peer_asn,
+			router = nb.router,
+			latency_us = nb.latency_us,
+			established = nb.established,
+		})
+	end
+	return pbPeer.PeerUpdate.new({
+		asn = p.asn,
+		router_id = p.router_id,
+		active = p.active,
+		uptime_sec = p.uptime_sec,
+		rssi_dbm = p.rssi_dbm,
+		cpu_load = p.cpu_load,
+		tags = table.clone(p.tags),
+		prefixes = table.clone(p.prefixes),
+		location = pbPeer.Location.new({
+			region = p.location.region,
+			datacenter = p.location.datacenter,
+			city = p.location.city,
+			rack = p.location.rack,
+			latitude = p.location.latitude,
+			longitude = p.location.longitude,
+		}),
+		neighbors = nbs,
+		sequence = p.sequence,
+	})
+end
+
 -- ============================================================================
 -- 1. OmniBuf (Luau buffer) Canonical Fast-Path Codec
 -- ============================================================================
@@ -141,13 +174,18 @@ end
 -- Field 8..11: ((fnum << 4 | wt) << 2) | 2
 local TAG_F1_UINT = 0x21 -- (1 << 4 | 0) << 1 | 1
 local TAG_F1_STR = 0x35 -- (1 << 4 | 10) << 1 | 1
+local TAG_F1_STR_1B = 0x0135
 local TAG_F2_STR = 0x55 -- (2 << 4 | 10) << 1 | 1
+local TAG_F2_STR_1B = 0x0155
 local TAG_F3_UINT = 0x61 -- (3 << 4 | 0) << 1 | 1
 local TAG_F3_BOOL_T = 0x67 -- (3 << 4 | 3) << 1 | 1
 local TAG_F3_STR = 0x75 -- (3 << 4 | 10) << 1 | 1
+local TAG_F3_STR_1B = 0x0175
 local TAG_F4_UINT = 0x81 -- (4 << 4 | 0) << 1 | 1
+local TAG_F4_UINT_1B = 0x0181
 local TAG_F4_BOOL_T = 0x87 -- (4 << 4 | 3) << 1 | 1
 local TAG_F5_SINT = 0xA3 -- (5 << 4 | 1) << 1 | 1
+local TAG_F5_SINT_1B = 0x01A3
 local TAG_F5_F32 = 0xB1 -- (5 << 4 | 8) << 1 | 1
 local TAG_F6_F32 = 0xD1 -- (6 << 4 | 8) << 1 | 1
 local TAG_F6_F64 = 0xD3 -- (6 << 4 | 9) << 1 | 1
@@ -357,7 +395,6 @@ local function encodePeerUpdateOmniBuf(enc: OmniBuf.Encoder, msg: PeerUpdate)
 	local neighbors = msg.neighbors
 	local nNbs = #neighbors
 	if nNbs > 0 then
-		-- Estimate neighbor array size so >16 KiB payloads reserve 4-byte length upfront (zero shift)
 		local estArr = nNbs * 24
 		for i = 1, nNbs do
 			estArr += #neighbors[i].router
@@ -444,64 +481,56 @@ local function encodePeerUpdateOmniBuf(enc: OmniBuf.Encoder, msg: PeerUpdate)
 	enc._pos = pos
 end
 
--- Inline TZCNT prefix-varint reader for canonical fast decode (zero table allocations)
-local function obReadVarintNum(buf: buffer, pos: number, endPos: number): (number?, number)
-	if pos >= endPos then
-		return nil, pos
+-- Overlapping 16B/4B SWAR ASCII check (zero-loop for 4..32 byte strings)
+local function isAsciiFast(buf: buffer, pos: number, len: number): boolean
+	if len >= 16 then
+		local endPos = pos + len
+		local w = bit32.bor(
+			bit32.bor(buffer.readu32(buf, pos), buffer.readu32(buf, pos + 4)),
+			bit32.bor(buffer.readu32(buf, pos + 8), buffer.readu32(buf, pos + 12))
+		)
+		local lim = endPos - 16
+		local i = pos + 16
+		while i < lim do
+			w = bit32.bor(
+				w,
+				bit32.bor(
+					bit32.bor(buffer.readu32(buf, i), buffer.readu32(buf, i + 4)),
+					bit32.bor(buffer.readu32(buf, i + 8), buffer.readu32(buf, i + 12))
+				)
+			)
+			i += 16
+		end
+		if lim > pos then
+			w = bit32.bor(
+				w,
+				bit32.bor(
+					bit32.bor(buffer.readu32(buf, lim), buffer.readu32(buf, lim + 4)),
+					bit32.bor(buffer.readu32(buf, lim + 8), buffer.readu32(buf, lim + 12))
+				)
+			)
+		end
+		return bit32.band(w, 0x80808080) == 0
+	elseif len >= 4 then
+		local endPos = pos + len
+		local w = bit32.bor(buffer.readu32(buf, pos), buffer.readu32(buf, endPos - 4))
+		if len > 8 then
+			w = bit32.bor(
+				w,
+				bit32.bor(buffer.readu32(buf, pos + 4), buffer.readu32(buf, endPos - 8))
+			)
+		end
+		return bit32.band(w, 0x80808080) == 0
 	end
-	local b0 = buffer.readu8(buf, pos)
-	if bit32.btest(b0, 1) then
-		return bit32.rshift(b0, 1), pos + 1
-	elseif bit32.btest(b0, 2) then
-		if pos + 2 > endPos then
-			return nil, pos
-		end
-		return bit32.rshift(buffer.readu16(buf, pos), 2), pos + 2
-	elseif bit32.btest(b0, 4) then
-		if pos + 4 > endPos then
-			return nil, pos
-		end
-		return bit32.rshift(buffer.readu32(buf, pos), 3), pos + 4
-	elseif b0 == 0 then
-		if pos + 9 > endPos then
-			return nil, pos
-		end
-		local lo = buffer.readu32(buf, pos + 1)
-		local hi = buffer.readu32(buf, pos + 5)
-		return hi * TWO32 + lo, pos + 9
-	end
-	return nil, pos
-end
-
-local function isAsciiInline(buf: buffer, offset: number, length: number): boolean
-	local i = offset
-	local endPos = offset + length
-	while i + 16 <= endPos do
-		local w0 = buffer.readu32(buf, i)
-		local w1 = buffer.readu32(buf, i + 4)
-		local w2 = buffer.readu32(buf, i + 8)
-		local w3 = buffer.readu32(buf, i + 12)
-		if bit32.btest(bit32.bor(w0, w1, w2, w3), 0x80808080) then
-			return false
-		end
-		i += 16
-	end
-	while i + 4 <= endPos do
-		if bit32.btest(buffer.readu32(buf, i), 0x80808080) then
-			return false
-		end
-		i += 4
-	end
-	while i < endPos do
+	for i = pos, pos + len - 1 do
 		if buffer.readu8(buf, i) >= 0x80 then
 			return false
 		end
-		i += 1
 	end
 	return true
 end
 
--- General fallback decoder (handles out-of-order, unknown fields, non-ASCII UTF-8)
+-- General fallback decoder (handles out-of-order, unknown fields, Field #0, non-ASCII UTF-8)
 local function decodePeerUpdateOmniBufFallback(buf: buffer): PeerUpdate
 	local totalLen = buffer.len(buf)
 	local r = decoder.new(buf, 0, totalLen)
@@ -544,7 +573,7 @@ local function decodePeerUpdateOmniBufFallback(buf: buffer): PeerUpdate
 			local bodyEnd = r.pos + len
 			r.endPos = bodyEnd
 			local _, count = r:readArrayHeader()
-			local tags = table.create(count, "")
+			local tags: { string } = table.create(count) :: any
 			for i = 1, count do
 				tags[i] = r:readString()
 			end
@@ -556,7 +585,7 @@ local function decodePeerUpdateOmniBufFallback(buf: buffer): PeerUpdate
 			local bodyEnd = r.pos + len
 			r.endPos = bodyEnd
 			local _, count = r:readArrayHeader()
-			local prefs = table.create(count, 0)
+			local prefs: { number } = table.create(count) :: any
 			for i = 1, count do
 				prefs[i] = r:readUint32()
 			end
@@ -592,7 +621,7 @@ local function decodePeerUpdateOmniBufFallback(buf: buffer): PeerUpdate
 			local bodyEnd = r.pos + len
 			r.endPos = bodyEnd
 			local _, count = r:readArrayHeader()
-			local nbs: { Neighbor } = {}
+			local nbs: { Neighbor } = table.create(count) :: any
 			for i = 1, count do
 				local nLen = r:readCheckedLength()
 				local nEnd = r.pos + nLen
@@ -628,299 +657,377 @@ local function decodePeerUpdateOmniBufFallback(buf: buffer): PeerUpdate
 	return msg
 end
 
--- Go-style ascending-order canonical fast-path decoder for PeerUpdate
-local function decodePeerUpdateOmniBuf(buf: buffer): PeerUpdate
+-- Go-style ascending-order canonical fast-path decoder for PeerUpdate.
+-- Uses combined u16/u32 tag+length checks, overlapping 16B SWAR ASCII validation,
+-- and returns nil on any mismatch so the caller falls back cleanly.
+local function tryDecodePeerUpdateCanonical(buf: buffer): PeerUpdate?
 	local totalLen = buffer.len(buf)
+	if totalLen < 40 then
+		return nil
+	end
 	local pos = 0
 
-	local asn = 0
-	local routerId = ""
-	local active = false
-	local uptimeSec = 0
-	local rssiDbm = 0
-	local cpuLoad = 0
-	local tags: { string } = {}
-	local prefixes: { number } = {}
-	local locRegion = ""
-	local locDc = ""
-	local locCity = ""
-	local locRack = 0
-	local locLat = 0
-	local locLon = 0
-	local neighbors: { Neighbor } = {}
-	local sequence = 0
-
-	-- Field 1: asn (uint32)
-	if pos < totalLen and buffer.readu8(buf, pos) == TAG_F1_UINT then
-		local v, np = obReadVarintNum(buf, pos + 1, totalLen)
-		if v == nil then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		asn = v
-		pos = np
+	-- F1: asn (1B tag + 1/2/4B varint)
+	if buffer.readu8(buf, 0) ~= TAG_F1_UINT then
+		return nil
+	end
+	local asn: number
+	local v1 = buffer.readu32(buf, 1)
+	local m1 = bit32.band(v1, 7)
+	if m1 == 4 then
+		asn = bit32.rshift(v1, 3)
+		pos = 5
+	elseif bit32.band(m1, 1) ~= 0 then
+		asn = bit32.band(bit32.rshift(v1, 1), 0x7F)
+		pos = 2
+	elseif bit32.band(m1, 2) ~= 0 then
+		asn = bit32.band(bit32.rshift(v1, 2), 0x3FFF)
+		pos = 3
+	else
+		return nil
 	end
 
-	-- Field 2: router_id (string)
-	if pos < totalLen and buffer.readu8(buf, pos) == TAG_F2_STR then
-		local sl, np = obReadVarintNum(buf, pos + 1, totalLen)
-		if sl == nil or sl > totalLen - np or not isAsciiInline(buf, np, sl) then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		routerId = buffer.readstring(buf, np, sl)
-		pos = np + sl
+	-- F2: router_id (u16 tag + 1B len)
+	local tw = buffer.readu16(buf, pos)
+	if bit32.band(tw, 0x01FF) ~= TAG_F2_STR_1B then
+		return nil
+	end
+	local sl = bit32.rshift(tw, 9)
+	local sp = pos + 2
+	pos = sp + sl
+	if pos + 16 > totalLen or not isAsciiFast(buf, sp, sl) then
+		return nil
+	end
+	local routerId = buffer.readstring(buf, sp, sl)
+
+	-- F3: active (1B bool)
+	local fb = buffer.readu8(buf, pos)
+	if bit32.band(fb, 0xFD) ~= 0x65 then
+		return nil
+	end
+	local active = fb == 0x67
+	pos += 1
+
+	-- F4: uptime_sec (1B tag + 1/2/4/9B varint)
+	if buffer.readu8(buf, pos) ~= TAG_F4_UINT then
+		return nil
+	end
+	local uptimeSec: number
+	local v4 = buffer.readu32(buf, pos + 1)
+	local m4 = bit32.band(v4, 7)
+	if m4 == 4 then
+		uptimeSec = bit32.rshift(v4, 3)
+		pos += 5
+	elseif bit32.band(m4, 1) ~= 0 then
+		uptimeSec = bit32.band(bit32.rshift(v4, 1), 0x7F)
+		pos += 2
+	elseif bit32.band(m4, 2) ~= 0 then
+		uptimeSec = bit32.band(bit32.rshift(v4, 2), 0x3FFF)
+		pos += 3
+	elseif bit32.band(v4, 0xFF) == 0 and pos + 10 <= totalLen then
+		uptimeSec = buffer.readu32(buf, pos + 6) * TWO32 + buffer.readu32(buf, pos + 2)
+		pos += 10
+	else
+		return nil
 	end
 
-	-- Field 3: active (bool)
-	if pos < totalLen then
-		local b = buffer.readu8(buf, pos)
-		if bit32.band(b, 0xFD) == 0x65 then
-			active = bit32.btest(b, 2)
-			pos += 1
+	-- F5: rssi_dbm (u16 tag + 1B sint)
+	if pos + 16 > totalLen then
+		return nil
+	end
+	tw = buffer.readu16(buf, pos)
+	if bit32.band(tw, 0x01FF) ~= TAG_F5_SINT_1B then
+		return nil
+	end
+	local u5 = bit32.rshift(tw, 9)
+	local rssiDbm = if bit32.band(u5, 1) ~= 0 then -bit32.rshift(u5, 1) - 1 else bit32.rshift(u5, 1)
+	pos += 2
+
+	-- F6: cpu_load (1B tag + f64)
+	if buffer.readu8(buf, pos) ~= TAG_F6_F64 then
+		return nil
+	end
+	local cpuLoad = buffer.readf64(buf, pos + 1)
+	pos += 9
+
+	-- F7: tags (single u32 checks 1B tag 0xFB + 2B len + WireType.String 0x0A)
+	if pos + 5 > totalLen then
+		return nil
+	end
+	local w7 = buffer.readu32(buf, pos)
+	if bit32.band(w7, 0xFF0003FF) ~= 0x0A0002FB then
+		return nil
+	end
+	local al7 = bit32.band(bit32.rshift(w7, 10), 0x3FFF)
+	local end7 = pos + 3 + al7
+	if end7 > totalLen then
+		return nil
+	end
+	local cb7 = buffer.readu8(buf, pos + 4)
+	if bit32.band(cb7, 1) == 0 then
+		return nil
+	end
+	local cnt7 = bit32.rshift(cb7, 1)
+	local cur = pos + 5
+	if not isAsciiFast(buf, cur, end7 - cur) then
+		return nil
+	end
+	local tags: { string } = table.create(cnt7) :: any
+	for i = 1, cnt7 do
+		local sb = buffer.readu8(buf, cur)
+		if bit32.band(sb, 1) == 0 then
+			return nil
+		end
+		local len = bit32.rshift(sb, 1)
+		local p = cur + 1
+		cur = p + len
+		if cur > end7 then
+			return nil
+		end
+		tags[i] = buffer.readstring(buf, p, len)
+	end
+	if cur ~= end7 then
+		return nil
+	end
+	pos = end7
+
+	-- F8: prefixes (single u32 checks 2B tag 0x0236 + 2B len)
+	if pos + 6 > totalLen then
+		return nil
+	end
+	local w8 = buffer.readu32(buf, pos)
+	if bit32.band(w8, 0x0003FFFF) ~= 0x00020236 then
+		return nil
+	end
+	local al8 = bit32.rshift(w8, 18)
+	local bp8 = pos + 4
+	local end8 = bp8 + al8
+	if end8 > totalLen then
+		return nil
+	end
+	local h8 = buffer.readu16(buf, bp8)
+	if bit32.band(h8, 0x01FF) ~= 0x0100 then
+		return nil
+	end
+	local cnt8 = bit32.rshift(h8, 9)
+	cur = bp8 + 2
+	local prefixes: { number } = table.create(cnt8) :: any
+	local pIdx = 1
+	-- 4-lane SWAR fast path when leading elements are 1-byte varints
+	while pIdx + 3 <= cnt8 and cur + 4 <= end8 do
+		local w = buffer.readu32(buf, cur)
+		if bit32.band(w, 0x01010101) ~= 0x01010101 then
+			break
+		end
+		prefixes[pIdx] = bit32.band(bit32.rshift(w, 1), 0x7F)
+		prefixes[pIdx + 1] = bit32.band(bit32.rshift(w, 9), 0x7F)
+		prefixes[pIdx + 2] = bit32.band(bit32.rshift(w, 17), 0x7F)
+		prefixes[pIdx + 3] = bit32.rshift(w, 25)
+		cur += 4
+		pIdx += 4
+	end
+	for i = pIdx, cnt8 do
+		local vb = buffer.readu8(buf, cur)
+		if bit32.band(vb, 4) ~= 0 and cur + 4 <= end8 then
+			prefixes[i] = bit32.rshift(buffer.readu32(buf, cur), 3)
+			cur += 4
+		elseif vb == 0 and cur + 9 <= end8 then
+			prefixes[i] = buffer.readu32(buf, cur + 1)
+			cur += 9
+		elseif bit32.band(vb, 1) ~= 0 then
+			prefixes[i] = bit32.rshift(vb, 1)
+			cur += 1
+		elseif bit32.band(vb, 2) ~= 0 and cur + 2 <= end8 then
+			prefixes[i] = bit32.rshift(buffer.readu16(buf, cur), 2)
+			cur += 2
+		else
+			return nil
 		end
 	end
-
-	-- Field 4: uptime_sec (uint64)
-	if pos < totalLen and buffer.readu8(buf, pos) == TAG_F4_UINT then
-		local v, np = obReadVarintNum(buf, pos + 1, totalLen)
-		if v == nil then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		uptimeSec = v
-		pos = np
+	if cur ~= end8 then
+		return nil
 	end
+	pos = end8
 
-	-- Field 5: rssi_dbm (sint32)
-	if pos < totalLen and buffer.readu8(buf, pos) == TAG_F5_SINT then
-		local u, np = obReadVarintNum(buf, pos + 1, totalLen)
-		if u == nil then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		rssiDbm = if bit32.btest(u, 1) then -bit32.rshift(u, 1) - 1 else bit32.rshift(u, 1)
-		pos = np
+	-- F9: location (single u32 checks 2B tag 0x0272 + 2B len)
+	if pos + 18 > totalLen then
+		return nil
 	end
-
-	-- Field 6: cpu_load (float64)
-	if pos + 9 <= totalLen and buffer.readu8(buf, pos) == TAG_F6_F64 then
-		cpuLoad = buffer.readf64(buf, pos + 1)
-		pos += 9
+	local w9 = buffer.readu32(buf, pos)
+	if bit32.band(w9, 0x0003FFFF) ~= 0x00020272 then
+		return nil
 	end
+	local ml9 = bit32.rshift(w9, 18)
+	local lp = pos + 4
+	local end9 = lp + ml9
+	if end9 > totalLen then
+		return nil
+	end
+	local locStrStart = lp
+	tw = buffer.readu16(buf, lp)
+	if bit32.band(tw, 0x01FF) ~= TAG_F1_STR_1B then
+		return nil
+	end
+	local l1 = bit32.rshift(tw, 9)
+	local reg = buffer.readstring(buf, lp + 2, l1)
+	lp += 2 + l1
+	if lp + 2 > end9 then
+		return nil
+	end
+	tw = buffer.readu16(buf, lp)
+	if bit32.band(tw, 0x01FF) ~= TAG_F2_STR_1B then
+		return nil
+	end
+	local l2 = bit32.rshift(tw, 9)
+	local dc = buffer.readstring(buf, lp + 2, l2)
+	lp += 2 + l2
+	if lp + 2 > end9 then
+		return nil
+	end
+	tw = buffer.readu16(buf, lp)
+	if bit32.band(tw, 0x01FF) ~= TAG_F3_STR_1B then
+		return nil
+	end
+	local l3 = bit32.rshift(tw, 9)
+	local city = buffer.readstring(buf, lp + 2, l3)
+	lp += 2 + l3
+	if lp + 12 ~= end9 or not isAsciiFast(buf, locStrStart, lp - locStrStart) then
+		return nil
+	end
+	tw = buffer.readu16(buf, lp)
+	if bit32.band(tw, 0x01FF) ~= TAG_F4_UINT_1B then
+		return nil
+	end
+	local rack = bit32.rshift(tw, 9)
+	lp += 2
+	if buffer.readu8(buf, lp) ~= TAG_F5_F32 or buffer.readu8(buf, lp + 5) ~= TAG_F6_F32 then
+		return nil
+	end
+	local lat = buffer.readf32(buf, lp + 1)
+	local lon = buffer.readf32(buf, lp + 6)
+	pos = end9
 
-	-- Field 7: tags (WireArray<WireString>)
-	if pos < totalLen and buffer.readu8(buf, pos) == TAG_F7_ARR then
-		local al, np = obReadVarintNum(buf, pos + 1, totalLen)
-		if al == nil or al > totalLen - np then
-			return decodePeerUpdateOmniBufFallback(buf)
+	-- F10: neighbors (single u32 checks 2B tag 0x02B6 + 2B len)
+	if pos + 6 > totalLen then
+		return nil
+	end
+	local w10 = buffer.readu32(buf, pos)
+	if bit32.band(w10, 0x0003FFFF) ~= 0x000202B6 then
+		return nil
+	end
+	local al10 = bit32.rshift(w10, 18)
+	local bp10 = pos + 4
+	local end10 = bp10 + al10
+	if end10 > totalLen then
+		return nil
+	end
+	local h10 = buffer.readu16(buf, bp10)
+	if bit32.band(h10, 0x01FF) ~= 0x010C then
+		return nil
+	end
+	local cnt10 = bit32.rshift(h10, 9)
+	cur = bp10 + 2
+	local nbs: { Neighbor } = table.create(cnt10) :: any
+	for i = 1, cnt10 do
+		if cur + 6 > end10 then
+			return nil
 		end
-		local bodyEnd = np + al
-		if np >= bodyEnd or buffer.readu8(buf, np) ~= WireType.String then
-			return decodePeerUpdateOmniBufFallback(buf)
+		local mlw = buffer.readu16(buf, cur)
+		if bit32.band(mlw, 3) ~= 2 then
+			return nil
 		end
-		local cnt, bp = obReadVarintNum(buf, np + 1, bodyEnd)
-		if cnt == nil or cnt > bodyEnd - bp then
-			return decodePeerUpdateOmniBufFallback(buf)
+		local nPos = cur + 2
+		local nEnd = nPos + bit32.rshift(mlw, 2)
+		if nEnd > end10 then
+			return nil
 		end
-		-- Bulk SWAR ASCII check across entire string array body
-		if not isAsciiInline(buf, bp, bodyEnd - bp) then
-			return decodePeerUpdateOmniBufFallback(buf)
+
+		local wn1 = buffer.readu32(buf, nPos)
+		local pAsn: number
+		if bit32.band(wn1, 0x03FF) == 0x0221 then
+			pAsn = bit32.band(bit32.rshift(wn1, 10), 0x3FFF)
+			nPos += 3
+		elseif bit32.band(wn1, 0x01FF) == 0x0121 then
+			pAsn = bit32.band(bit32.rshift(wn1, 9), 0x7F)
+			nPos += 2
+		else
+			return nil
 		end
-		tags = table.create(cnt, "")
-		local cur = bp
-		for i = 1, cnt do
-			local b0 = buffer.readu8(buf, cur)
-			local sl: number
-			if bit32.btest(b0, 1) then
-				sl = bit32.rshift(b0, 1)
-				cur += 1
+
+		tw = buffer.readu16(buf, nPos)
+		if bit32.band(tw, 0x01FF) ~= TAG_F2_STR_1B then
+			return nil
+		end
+		local rLen = bit32.rshift(tw, 9)
+		local rSp = nPos + 2
+		nPos = rSp + rLen
+		if nPos + 2 > nEnd or not isAsciiFast(buf, rSp, rLen) then
+			return nil
+		end
+		local router = buffer.readstring(buf, rSp, rLen)
+
+		local latUs: number
+		if nPos + 3 <= nEnd then
+			local wn3 = buffer.readu32(buf, nPos)
+			if bit32.band(wn3, 0x03FF) == 0x0261 then
+				latUs = bit32.band(bit32.rshift(wn3, 10), 0x3FFF)
+				nPos += 3
+			elseif bit32.band(wn3, 0x01FF) == 0x0161 then
+				latUs = bit32.band(bit32.rshift(wn3, 9), 0x7F)
+				nPos += 2
 			else
-				local v, ncur = obReadVarintNum(buf, cur, bodyEnd)
-				if v == nil then
-					return decodePeerUpdateOmniBufFallback(buf)
-				end
-				sl = v
-				cur = ncur
+				return nil
 			end
-			if sl > bodyEnd - cur then
-				return decodePeerUpdateOmniBufFallback(buf)
+		else
+			local tw3 = buffer.readu16(buf, nPos)
+			if bit32.band(tw3, 0x01FF) ~= 0x0161 then
+				return nil
 			end
-			tags[i] = buffer.readstring(buf, cur, sl)
-			cur += sl
+			latUs = bit32.rshift(tw3, 9)
+			nPos += 2
 		end
-		if cur ~= bodyEnd then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		pos = bodyEnd
-	end
 
-	-- Field 8: prefixes (WireArray<WireUint>)
-	if pos + 2 <= totalLen and buffer.readu16(buf, pos) == TAG_F8_ARR then
-		local al, np = obReadVarintNum(buf, pos + 2, totalLen)
-		if al == nil or al > totalLen - np then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		local bodyEnd = np + al
-		if np >= bodyEnd or buffer.readu8(buf, np) ~= WireType.Uint then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		local cnt, bp = obReadVarintNum(buf, np + 1, bodyEnd)
-		if cnt == nil or cnt > bodyEnd - bp then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		prefixes = table.create(cnt, 0)
-		local decoded, cur = wire.decode1BVarintsUint32SWAR(buf, bp, bodyEnd, prefixes, 1, cnt)
-		for i = decoded + 1, cnt do
-			local v, ncur = obReadVarintNum(buf, cur, bodyEnd)
-			if v == nil then
-				return decodePeerUpdateOmniBufFallback(buf)
+		local est = false
+		if nPos < nEnd then
+			local eb = buffer.readu8(buf, nPos)
+			if bit32.band(eb, 0xFD) ~= 0x85 then
+				return nil
 			end
-			prefixes[i] = v
-			cur = ncur
+			est = eb == 0x87
+			nPos += 1
 		end
-		if cur ~= bodyEnd then
-			return decodePeerUpdateOmniBufFallback(buf)
+		if nPos ~= nEnd then
+			return nil
 		end
-		pos = bodyEnd
+		nbs[i] = {
+			peer_asn = pAsn,
+			router = router,
+			latency_us = latUs,
+			established = est,
+		}
+		cur = nEnd
 	end
-
-	-- Field 9: location (WireSubMsg)
-	if pos + 2 <= totalLen and buffer.readu16(buf, pos) == TAG_F9_SUB then
-		local ml, np = obReadVarintNum(buf, pos + 2, totalLen)
-		if ml == nil or ml > totalLen - np then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		local subEnd = np + ml
-		local lp = np
-		if lp < subEnd and buffer.readu8(buf, lp) == TAG_F1_STR then
-			local sl, nlp = obReadVarintNum(buf, lp + 1, subEnd)
-			if sl == nil or sl > subEnd - nlp or not isAsciiInline(buf, nlp, sl) then
-				return decodePeerUpdateOmniBufFallback(buf)
-			end
-			locRegion = buffer.readstring(buf, nlp, sl)
-			lp = nlp + sl
-		end
-		if lp < subEnd and buffer.readu8(buf, lp) == TAG_F2_STR then
-			local sl, nlp = obReadVarintNum(buf, lp + 1, subEnd)
-			if sl == nil or sl > subEnd - nlp or not isAsciiInline(buf, nlp, sl) then
-				return decodePeerUpdateOmniBufFallback(buf)
-			end
-			locDc = buffer.readstring(buf, nlp, sl)
-			lp = nlp + sl
-		end
-		if lp < subEnd and buffer.readu8(buf, lp) == TAG_F3_STR then
-			local sl, nlp = obReadVarintNum(buf, lp + 1, subEnd)
-			if sl == nil or sl > subEnd - nlp or not isAsciiInline(buf, nlp, sl) then
-				return decodePeerUpdateOmniBufFallback(buf)
-			end
-			locCity = buffer.readstring(buf, nlp, sl)
-			lp = nlp + sl
-		end
-		if lp < subEnd and buffer.readu8(buf, lp) == TAG_F4_UINT then
-			local v, nlp = obReadVarintNum(buf, lp + 1, subEnd)
-			if v == nil then
-				return decodePeerUpdateOmniBufFallback(buf)
-			end
-			locRack = v
-			lp = nlp
-		end
-		if lp + 5 <= subEnd and buffer.readu8(buf, lp) == TAG_F5_F32 then
-			locLat = buffer.readf32(buf, lp + 1)
-			lp += 5
-		end
-		if lp + 5 <= subEnd and buffer.readu8(buf, lp) == TAG_F6_F32 then
-			locLon = buffer.readf32(buf, lp + 1)
-			lp += 5
-		end
-		if lp ~= subEnd then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		pos = subEnd
+	if cur ~= end10 then
+		return nil
 	end
+	pos = end10
 
-	-- Field 10: neighbors (WireArray<WireSubMsg>)
-	if pos + 2 <= totalLen and buffer.readu16(buf, pos) == TAG_F10_ARR then
-		local al, np = obReadVarintNum(buf, pos + 2, totalLen)
-		if al == nil or al > totalLen - np then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		local bodyEnd = np + al
-		if np >= bodyEnd or buffer.readu8(buf, np) ~= WireType.SubMsg then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		local cnt, bp = obReadVarintNum(buf, np + 1, bodyEnd)
-		if cnt == nil or cnt > bodyEnd - bp then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		local cur = bp
-		for i = 1, cnt do
-			local ml, ncur = obReadVarintNum(buf, cur, bodyEnd)
-			if ml == nil or ml > bodyEnd - ncur then
-				return decodePeerUpdateOmniBufFallback(buf)
-			end
-			local nEnd = ncur + ml
-			local nPos = ncur
-			local pAsn = 0
-			local router = ""
-			local lat = 0
-			local est = false
-			if nPos < nEnd and buffer.readu8(buf, nPos) == TAG_F1_UINT then
-				local v, nn = obReadVarintNum(buf, nPos + 1, nEnd)
-				if v == nil then
-					return decodePeerUpdateOmniBufFallback(buf)
-				end
-				pAsn = v
-				nPos = nn
-			end
-			if nPos < nEnd and buffer.readu8(buf, nPos) == TAG_F2_STR then
-				local sl, nn = obReadVarintNum(buf, nPos + 1, nEnd)
-				if sl == nil or sl > nEnd - nn or not isAsciiInline(buf, nn, sl) then
-					return decodePeerUpdateOmniBufFallback(buf)
-				end
-				router = buffer.readstring(buf, nn, sl)
-				nPos = nn + sl
-			end
-			if nPos < nEnd and buffer.readu8(buf, nPos) == TAG_F3_UINT then
-				local v, nn = obReadVarintNum(buf, nPos + 1, nEnd)
-				if v == nil then
-					return decodePeerUpdateOmniBufFallback(buf)
-				end
-				lat = v
-				nPos = nn
-			end
-			if nPos < nEnd then
-				local b = buffer.readu8(buf, nPos)
-				if bit32.band(b, 0xFD) == 0x85 then
-					est = bit32.btest(b, 2)
-					nPos += 1
-				end
-			end
-			if nPos ~= nEnd then
-				return decodePeerUpdateOmniBufFallback(buf)
-			end
-			neighbors[i] = {
-				peer_asn = pAsn,
-				router = router,
-				latency_us = lat,
-				established = est,
-			}
-			cur = nEnd
-		end
-		if cur ~= bodyEnd then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		pos = bodyEnd
+	-- F11: sequence
+	if pos + 3 > totalLen or buffer.readu16(buf, pos) ~= TAG_F11_UINT then
+		return nil
 	end
-
-	-- Field 11: sequence (uint64)
-	if pos + 2 <= totalLen and buffer.readu16(buf, pos) == TAG_F11_UINT then
-		local v, np = obReadVarintNum(buf, pos + 2, totalLen)
-		if v == nil then
-			return decodePeerUpdateOmniBufFallback(buf)
-		end
-		sequence = v
-		pos = np
-	end
-
-	if pos ~= totalLen then
-		return decodePeerUpdateOmniBufFallback(buf)
+	local sequence: number
+	local b11 = buffer.readu8(buf, pos + 2)
+	if b11 == 0 and pos + 11 == totalLen then
+		sequence = buffer.readu32(buf, pos + 7) * TWO32 + buffer.readu32(buf, pos + 3)
+	elseif bit32.band(b11, 1) ~= 0 and pos + 3 == totalLen then
+		sequence = bit32.rshift(b11, 1)
+	elseif bit32.band(b11, 2) ~= 0 and pos + 4 == totalLen then
+		sequence = bit32.rshift(buffer.readu16(buf, pos + 2), 2)
+	elseif bit32.band(b11, 4) ~= 0 and pos + 6 == totalLen then
+		sequence = bit32.rshift(buffer.readu32(buf, pos + 2), 3)
+	else
+		return nil
 	end
 
 	return {
@@ -933,426 +1040,24 @@ local function decodePeerUpdateOmniBuf(buf: buffer): PeerUpdate
 		tags = tags,
 		prefixes = prefixes,
 		location = {
-			region = locRegion,
-			datacenter = locDc,
-			city = locCity,
-			rack = locRack,
-			latitude = locLat,
-			longitude = locLon,
+			region = reg,
+			datacenter = dc,
+			city = city,
+			rack = rack,
+			latitude = lat,
+			longitude = lon,
 		},
-		neighbors = neighbors,
+		neighbors = nbs,
 		sequence = sequence,
 	}
 end
 
--- ============================================================================
--- 2. Protobuf (Luau LEB128 Wire) PeerUpdate Codec
--- ============================================================================
-
-type PbWriter = {
-	buf: buffer,
-	cap: number,
-	pos: number,
-}
-
-local function pbNewWriter(cap: number): PbWriter
-	return { buf = buffer.create(cap), cap = cap, pos = 0 }
-end
-
-local function pbEnsure(w: PbWriter, needed: number)
-	local req = w.pos + needed
-	if req <= w.cap then
-		return
-	end
-	local newCap = w.cap
-	while newCap < req do
-		newCap *= 2
-	end
-	local nb = buffer.create(newCap)
-	if w.pos > 0 then
-		buffer.copy(nb, 0, w.buf, 0, w.pos)
-	end
-	w.buf = nb
-	w.cap = newCap
-end
-
-local function pbVarintSize(v: number): number
-	if v < 128 then
-		return 1
-	elseif v < 16384 then
-		return 2
-	elseif v < 2097152 then
-		return 3
-	elseif v < 268435456 then
-		return 4
-	elseif v < 34359738368 then
-		return 5
-	elseif v < 4398046511104 then
-		return 6
-	else
-		return 7
-	end
-end
-
-local function pbWriteVarint(w: PbWriter, v: number)
-	pbEnsure(w, 10)
-	local cur = v
-	while cur >= 128 do
-		local low = cur % 128
-		buffer.writeu8(w.buf, w.pos, low + 128)
-		w.pos += 1
-		cur = math.floor(cur / 128)
-	end
-	buffer.writeu8(w.buf, w.pos, cur)
-	w.pos += 1
-end
-
-local function pbWriteString(w: PbWriter, tag: number, s: string)
-	local len = #s
-	if len == 0 then
-		return
-	end
-	pbWriteVarint(w, tag)
-	pbWriteVarint(w, len)
-	pbEnsure(w, len)
-	buffer.writestring(w.buf, w.pos, s, len)
-	w.pos += len
-end
-
-local function pbLocationSize(loc: Location): number
-	local sz = 0
-	if #loc.region > 0 then
-		sz += 1 + pbVarintSize(#loc.region) + #loc.region
-	end
-	if #loc.datacenter > 0 then
-		sz += 1 + pbVarintSize(#loc.datacenter) + #loc.datacenter
-	end
-	if #loc.city > 0 then
-		sz += 1 + pbVarintSize(#loc.city) + #loc.city
-	end
-	if loc.rack ~= 0 then
-		sz += 1 + pbVarintSize(loc.rack)
-	end
-	if loc.latitude ~= 0 then
-		sz += 5
-	end
-	if loc.longitude ~= 0 then
-		sz += 5
-	end
-	return sz
-end
-
-local function pbWriteLocation(w: PbWriter, loc: Location)
-	pbWriteString(w, 0x0A, loc.region)
-	pbWriteString(w, 0x12, loc.datacenter)
-	pbWriteString(w, 0x1A, loc.city)
-	if loc.rack ~= 0 then
-		pbWriteVarint(w, 0x20)
-		pbWriteVarint(w, loc.rack)
-	end
-	if loc.latitude ~= 0 then
-		pbWriteVarint(w, 0x2D)
-		pbEnsure(w, 4)
-		buffer.writef32(w.buf, w.pos, loc.latitude)
-		w.pos += 4
-	end
-	if loc.longitude ~= 0 then
-		pbWriteVarint(w, 0x35)
-		pbEnsure(w, 4)
-		buffer.writef32(w.buf, w.pos, loc.longitude)
-		w.pos += 4
-	end
-end
-
-local function pbNeighborSize(nb: Neighbor): number
-	local sz = 0
-	if nb.peer_asn ~= 0 then
-		sz += 1 + pbVarintSize(nb.peer_asn)
-	end
-	if #nb.router > 0 then
-		sz += 1 + pbVarintSize(#nb.router) + #nb.router
-	end
-	if nb.latency_us ~= 0 then
-		sz += 1 + pbVarintSize(nb.latency_us)
-	end
-	if nb.established then
-		sz += 2
-	end
-	return sz
-end
-
-local function pbWriteNeighbor(w: PbWriter, nb: Neighbor)
-	if nb.peer_asn ~= 0 then
-		pbWriteVarint(w, 0x08)
-		pbWriteVarint(w, nb.peer_asn)
-	end
-	pbWriteString(w, 0x12, nb.router)
-	if nb.latency_us ~= 0 then
-		pbWriteVarint(w, 0x18)
-		pbWriteVarint(w, nb.latency_us)
-	end
-	if nb.established then
-		pbWriteVarint(w, 0x20)
-		pbWriteVarint(w, 1)
-	end
-end
-
-local function encodePeerUpdateProtobuf(w: PbWriter, msg: PeerUpdate)
-	w.pos = 0
-	if msg.asn ~= 0 then
-		pbWriteVarint(w, 0x08)
-		pbWriteVarint(w, msg.asn)
-	end
-	pbWriteString(w, 0x12, msg.router_id)
-	if msg.active then
-		pbWriteVarint(w, 0x18)
-		pbWriteVarint(w, 1)
-	end
-	if msg.uptime_sec ~= 0 then
-		pbWriteVarint(w, 0x20)
-		pbWriteVarint(w, msg.uptime_sec)
-	end
-	if msg.rssi_dbm ~= 0 then
-		pbWriteVarint(w, 0x28)
-		pbWriteVarint(w, wire.zigzag32Encode(msg.rssi_dbm))
-	end
-	if msg.cpu_load ~= 0 then
-		pbWriteVarint(w, 0x31)
-		pbEnsure(w, 8)
-		buffer.writef64(w.buf, w.pos, msg.cpu_load)
-		w.pos += 8
-	end
-	for i = 1, #msg.tags do
-		pbWriteString(w, 0x3A, msg.tags[i])
-	end
-	if #msg.prefixes > 0 then
-		local packSz = 0
-		for i = 1, #msg.prefixes do
-			packSz += pbVarintSize(msg.prefixes[i])
-		end
-		pbWriteVarint(w, 0x42)
-		pbWriteVarint(w, packSz)
-		for i = 1, #msg.prefixes do
-			pbWriteVarint(w, msg.prefixes[i])
-		end
-	end
-	if msg.location ~= nil then
-		local locSz = pbLocationSize(msg.location)
-		pbWriteVarint(w, 0x4A)
-		pbWriteVarint(w, locSz)
-		pbWriteLocation(w, msg.location)
-	end
-	for i = 1, #msg.neighbors do
-		local nb = msg.neighbors[i]
-		local nbSz = pbNeighborSize(nb)
-		pbWriteVarint(w, 0x52)
-		pbWriteVarint(w, nbSz)
-		pbWriteNeighbor(w, nb)
-	end
-	if msg.sequence ~= 0 then
-		pbWriteVarint(w, 0x58)
-		pbWriteVarint(w, msg.sequence)
-	end
-end
-
-local function pbReadVarint(buf: buffer, pos: number): (number, number)
-	local b0 = buffer.readu8(buf, pos)
-	if b0 < 128 then
-		return b0, pos + 1
-	end
-	local res = b0 - 128
-	local mult = 128
-	local p = pos + 1
-	while true do
-		local b = buffer.readu8(buf, p)
-		p += 1
-		if b < 128 then
-			return res + b * mult, p
-		end
-		res += (b - 128) * mult
-		mult *= 128
-	end
-end
-
-local function pbSkipField(buf: buffer, pos: number, wireType: number): number
-	if wireType == 0 then
-		local _, nextPos = pbReadVarint(buf, pos)
-		return nextPos
-	elseif wireType == 1 then
-		return pos + 8
-	elseif wireType == 2 then
-		local len, nextPos = pbReadVarint(buf, pos)
-		return nextPos + len
-	elseif wireType == 5 then
-		return pos + 4
-	end
-	error("unsupported protobuf wire type")
-end
-
-local function decodeLocationProtobuf(buf: buffer, startPos: number, endPos: number): Location
-	local loc: Location = {
-		region = "",
-		datacenter = "",
-		city = "",
-		rack = 0,
-		latitude = 0,
-		longitude = 0,
-	}
-	local pos = startPos
-	while pos < endPos do
-		local tag, nextPos = pbReadVarint(buf, pos)
-		pos = nextPos
-		local fnum = math.floor(tag / 8)
-		local wt = tag % 8
-		if fnum == 1 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			loc.region = buffer.readstring(buf, p, len)
-			pos = p + len
-		elseif fnum == 2 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			loc.datacenter = buffer.readstring(buf, p, len)
-			pos = p + len
-		elseif fnum == 3 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			loc.city = buffer.readstring(buf, p, len)
-			pos = p + len
-		elseif fnum == 4 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			loc.rack = v
-			pos = p
-		elseif fnum == 5 and wt == 5 then
-			loc.latitude = buffer.readf32(buf, pos)
-			pos += 4
-		elseif fnum == 6 and wt == 5 then
-			loc.longitude = buffer.readf32(buf, pos)
-			pos += 4
-		else
-			pos = pbSkipField(buf, pos, wt)
-		end
-	end
-	return loc
-end
-
-local function decodeNeighborProtobuf(buf: buffer, startPos: number, endPos: number): Neighbor
-	local nb: Neighbor = {
-		peer_asn = 0,
-		router = "",
-		latency_us = 0,
-		established = false,
-	}
-	local pos = startPos
-	while pos < endPos do
-		local tag, nextPos = pbReadVarint(buf, pos)
-		pos = nextPos
-		local fnum = math.floor(tag / 8)
-		local wt = tag % 8
-		if fnum == 1 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			nb.peer_asn = v
-			pos = p
-		elseif fnum == 2 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			nb.router = buffer.readstring(buf, p, len)
-			pos = p + len
-		elseif fnum == 3 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			nb.latency_us = v
-			pos = p
-		elseif fnum == 4 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			nb.established = v ~= 0
-			pos = p
-		else
-			pos = pbSkipField(buf, pos, wt)
-		end
-	end
-	return nb
-end
-
-local function decodePeerUpdateProtobuf(buf: buffer, totalLen: number): PeerUpdate
-	local msg: PeerUpdate = {
-		asn = 0,
-		router_id = "",
-		active = false,
-		uptime_sec = 0,
-		rssi_dbm = 0,
-		cpu_load = 0,
-		tags = {},
-		prefixes = {},
-		location = {
-			region = "",
-			datacenter = "",
-			city = "",
-			rack = 0,
-			latitude = 0,
-			longitude = 0,
-		},
-		neighbors = {},
-		sequence = 0,
-	}
-	local pos = 0
-	while pos < totalLen do
-		local tag, nextPos = pbReadVarint(buf, pos)
-		pos = nextPos
-		local fnum = math.floor(tag / 8)
-		local wt = tag % 8
-		if fnum == 1 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			msg.asn = v
-			pos = p
-		elseif fnum == 2 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			msg.router_id = buffer.readstring(buf, p, len)
-			pos = p + len
-		elseif fnum == 3 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			msg.active = v ~= 0
-			pos = p
-		elseif fnum == 4 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			msg.uptime_sec = v
-			pos = p
-		elseif fnum == 5 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			msg.rssi_dbm = wire.zigzag32Decode(v)
-			pos = p
-		elseif fnum == 6 and wt == 1 then
-			msg.cpu_load = buffer.readf64(buf, pos)
-			pos += 8
-		elseif fnum == 7 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			table.insert(msg.tags, buffer.readstring(buf, p, len))
-			pos = p + len
-		elseif fnum == 8 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			local packEnd = p + len
-			while p < packEnd do
-				local v, np = pbReadVarint(buf, p)
-				table.insert(msg.prefixes, v)
-				p = np
-			end
-			pos = packEnd
-		elseif fnum == 9 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			msg.location = decodeLocationProtobuf(buf, p, p + len)
-			pos = p + len
-		elseif fnum == 10 and wt == 2 then
-			local len, p = pbReadVarint(buf, pos)
-			table.insert(msg.neighbors, decodeNeighborProtobuf(buf, p, p + len))
-			pos = p + len
-		elseif fnum == 11 and wt == 0 then
-			local v, p = pbReadVarint(buf, pos)
-			msg.sequence = v
-			pos = p
-		else
-			pos = pbSkipField(buf, pos, wt)
-		end
-	end
-	return msg
+local function decodePeerUpdateOmniBuf(buf: buffer): PeerUpdate
+	return tryDecodePeerUpdateCanonical(buf) or decodePeerUpdateOmniBufFallback(buf)
 end
 
 -- ============================================================================
--- 3. JSON (Luau) PeerUpdate Codec
+-- 2. JSON (Luau) PeerUpdate Codec
 -- ============================================================================
 
 local function encodePeerUpdateJson(msg: PeerUpdate): string
@@ -1541,6 +1246,44 @@ local function decodePeerUpdateJson(s: string): PeerUpdate
 end
 
 -- ============================================================================
+-- Parity Verification (all 11 PeerUpdate fields across all 3 codecs)
+-- ============================================================================
+
+local function assertPeerParity(label: string, got: any, want: PeerUpdate)
+	assert(got.asn == want.asn, label .. ": asn")
+	assert(got.router_id == want.router_id, label .. ": router_id")
+	assert(got.active == want.active, label .. ": active")
+	assert(got.uptime_sec == want.uptime_sec, label .. ": uptime_sec")
+	assert(got.rssi_dbm == want.rssi_dbm, label .. ": rssi_dbm")
+	assert(math.abs(got.cpu_load - want.cpu_load) < 1e-12, label .. ": cpu_load")
+	assert(#got.tags == #want.tags, label .. ": #tags")
+	for i = 1, #want.tags do
+		assert(got.tags[i] == want.tags[i], label .. ": tags[" .. tostring(i) .. "]")
+	end
+	assert(#got.prefixes == #want.prefixes, label .. ": #prefixes")
+	for i = 1, #want.prefixes do
+		assert(got.prefixes[i] == want.prefixes[i], label .. ": prefixes[" .. tostring(i) .. "]")
+	end
+	assert(got.location ~= nil, label .. ": location")
+	assert(got.location.region == want.location.region, label .. ": location.region")
+	assert(got.location.datacenter == want.location.datacenter, label .. ": location.datacenter")
+	assert(got.location.city == want.location.city, label .. ": location.city")
+	assert(got.location.rack == want.location.rack, label .. ": location.rack")
+	assert(math.abs(got.location.latitude - want.location.latitude) < 1e-4, label .. ": lat")
+	assert(math.abs(got.location.longitude - want.location.longitude) < 1e-4, label .. ": lon")
+	assert(#got.neighbors == #want.neighbors, label .. ": #neighbors")
+	for i = 1, #want.neighbors do
+		local gn = got.neighbors[i]
+		local wn = want.neighbors[i]
+		assert(gn.peer_asn == wn.peer_asn, label .. ": neighbor.peer_asn")
+		assert(gn.router == wn.router, label .. ": neighbor.router")
+		assert(gn.latency_us == wn.latency_us, label .. ": neighbor.latency_us")
+		assert(gn.established == wn.established, label .. ": neighbor.established")
+	end
+	assert(got.sequence == want.sequence, label .. ": sequence")
+end
+
+-- ============================================================================
 -- Benchmark Harness
 -- ============================================================================
 
@@ -1621,6 +1364,10 @@ local large = createLargeNestedPeerUpdate()
 local manyNb = createManyNeighborsPeerUpdate()
 local grownDatacenter = string.rep("d", 20480)
 
+local pbSample = toPbPeerUpdate(sample)
+local pbLarge = toPbPeerUpdate(large)
+local pbManyNb = toPbPeerUpdate(manyNb)
+
 local obEnc = encoder.new(1024)
 encodePeerUpdateOmniBuf(obEnc, sample)
 local obSampleWire = obEnc:toBuffer()
@@ -1633,21 +1380,9 @@ local obManyEnc = encoder.new(4096)
 encodePeerUpdateOmniBuf(obManyEnc, manyNb)
 local obManyWire = obManyEnc:toBuffer()
 
-local pbWriter = pbNewWriter(1024)
-encodePeerUpdateProtobuf(pbWriter, sample)
-local pbSampleLen = pbWriter.pos
-local pbSampleWire = buffer.create(pbSampleLen)
-buffer.copy(pbSampleWire, 0, pbWriter.buf, 0, pbSampleLen)
-
-local pbLargeWriter = pbNewWriter(65536)
-encodePeerUpdateProtobuf(pbLargeWriter, large)
-local pbLargeLen = pbLargeWriter.pos
-
-local pbManyWriter = pbNewWriter(4096)
-encodePeerUpdateProtobuf(pbManyWriter, manyNb)
-local pbManyLen = pbManyWriter.pos
-local pbManyWire = buffer.create(pbManyLen)
-buffer.copy(pbManyWire, 0, pbManyWriter.buf, 0, pbManyLen)
+local pbSampleWire: buffer = pbSample:encode()
+local pbLargeWire: buffer = pbLarge:encode()
+local pbManyWire: buffer = pbManyNb:encode()
 
 local jsonSampleWire = encodePeerUpdateJson(sample)
 local jsonLargeWire = encodePeerUpdateJson(large)
@@ -1661,23 +1396,19 @@ growViewCheck:setSubMsg(9, growLocCheck)
 growViewCheck:marshalInto(growEnc, false)
 local obGrownLen = growEnc:length()
 
-local pbGrowCheck = decodePeerUpdateProtobuf(pbManyWire, pbManyLen)
+local pbGrowCheck = pbPeer.PeerUpdate.decode(pbManyWire)
 pbGrowCheck.location.datacenter = grownDatacenter
-encodePeerUpdateProtobuf(pbLargeWriter, pbGrowCheck)
-local pbGrownLen = pbLargeWriter.pos
+local pbGrownLen = buffer.len(pbGrowCheck:encode())
 
 local jsonGrowCheck = decodePeerUpdateJson(jsonManyWire)
 jsonGrowCheck.location.datacenter = grownDatacenter
 local jsonGrownLen = #encodePeerUpdateJson(jsonGrowCheck)
 
--- Verify decode accuracy before benchmarking
-local checkOb = decodePeerUpdateOmniBuf(obSampleWire)
-assert(checkOb.asn == 64512)
-assert(checkOb.location.city == "Frankfurt")
-assert(checkOb.sequence == 9876543210)
+-- Verify full 11-field parity across OmniBuf, protoc-gen-luau, and JSON before benchmarking
+assertPeerParity("OmniBuf", decodePeerUpdateOmniBuf(obSampleWire), sample)
+assertPeerParity("Protobuf (protoc-gen-luau)", pbPeer.PeerUpdate.decode(pbSampleWire), sample)
+assertPeerParity("JSON (Luau)", decodePeerUpdateJson(jsonSampleWire), sample)
 assert(opaque.readSubMsgString(obSampleWire, 9, 3) == "Frankfurt")
-assert(decodePeerUpdateProtobuf(pbSampleWire, pbSampleLen).location.city == "Frankfurt")
-assert(decodePeerUpdateJson(jsonSampleWire).location.city == "Frankfurt")
 
 local categories: { BenchCategory } = {}
 
@@ -1692,10 +1423,9 @@ table.insert(categories, {
 			encodePeerUpdateOmniBuf(obEnc, sample)
 			return obEnc._pos
 		end, buffer.len(obSampleWire), true, true),
-		runBench("Protobuf (Luau LEB128 Wire)", function()
-			encodePeerUpdateProtobuf(pbWriter, sample)
-			return pbWriter.pos
-		end, pbSampleLen),
+		runBench("Protobuf (protoc-gen-luau)", function()
+			return buffer.len(pbSample:encode())
+		end, buffer.len(pbSampleWire)),
 		runBench("JSON (Luau)", function()
 			return #encodePeerUpdateJson(sample)
 		end, #jsonSampleWire),
@@ -1711,8 +1441,8 @@ table.insert(categories, {
 		runBench("OmniBuf (Luau buffer)", function()
 			return decodePeerUpdateOmniBuf(obSampleWire).asn
 		end, nil, true, true),
-		runBench("Protobuf (Luau LEB128 Wire)", function()
-			return decodePeerUpdateProtobuf(pbSampleWire, pbSampleLen).asn
+		runBench("Protobuf (protoc-gen-luau)", function()
+			return pbPeer.PeerUpdate.decode(pbSampleWire).asn
 		end),
 		runBench("JSON (Luau)", function()
 			return decodePeerUpdateJson(jsonSampleWire).asn
@@ -1729,8 +1459,9 @@ table.insert(categories, {
 		runBench("OmniBuf (Luau buffer)", function()
 			return #opaque.readSubMsgString(obSampleWire, 9, 3)
 		end, nil, true, true),
-		runBench("Protobuf (Luau LEB128 Wire)", function()
-			return #decodePeerUpdateProtobuf(pbSampleWire, pbSampleLen).location.city
+		runBench("Protobuf (protoc-gen-luau)", function()
+			local msg = pbPeer.PeerUpdate.decode(pbSampleWire)
+			return #msg.location.city
 		end),
 		runBench("JSON (Luau)", function()
 			return #decodePeerUpdateJson(jsonSampleWire).location.city
@@ -1752,11 +1483,10 @@ table.insert(categories, {
 			view:marshalInto(obEnc, false)
 			return obEnc._pos
 		end, nil, true, true),
-		runBench("Protobuf (Luau LEB128 Wire)", function()
-			local msg = decodePeerUpdateProtobuf(pbSampleWire, pbSampleLen)
+		runBench("Protobuf (protoc-gen-luau)", function()
+			local msg = pbPeer.PeerUpdate.decode(pbSampleWire)
 			msg.sequence += 1
-			encodePeerUpdateProtobuf(pbWriter, msg)
-			return pbWriter.pos
+			return buffer.len(msg:encode())
 		end),
 		runBench("JSON (Luau)", function()
 			local msg = decodePeerUpdateJson(jsonSampleWire)
@@ -1777,10 +1507,9 @@ table.insert(categories, {
 			encodePeerUpdateOmniBuf(obLargeEnc, large)
 			return obLargeEnc._pos
 		end, buffer.len(obLargeWire), true, true),
-		runBench("Protobuf (Luau LEB128 Wire)", function()
-			encodePeerUpdateProtobuf(pbLargeWriter, large)
-			return pbLargeWriter.pos
-		end, pbLargeLen),
+		runBench("Protobuf (protoc-gen-luau)", function()
+			return buffer.len(pbLarge:encode())
+		end, buffer.len(pbLargeWire)),
 		runBench("JSON (Luau)", function()
 			return #encodePeerUpdateJson(large)
 		end, #jsonLargeWire),
@@ -1802,11 +1531,10 @@ table.insert(categories, {
 			view:marshalInto(growEnc, false)
 			return growEnc._pos
 		end, obGrownLen, true, true),
-		runBench("Protobuf (Luau LEB128 Wire)", function()
-			local msg = decodePeerUpdateProtobuf(pbManyWire, pbManyLen)
+		runBench("Protobuf (protoc-gen-luau)", function()
+			local msg = pbPeer.PeerUpdate.decode(pbManyWire)
 			msg.location.datacenter = grownDatacenter
-			encodePeerUpdateProtobuf(pbLargeWriter, msg)
-			return pbLargeWriter.pos
+			return buffer.len(msg:encode())
 		end, pbGrownLen),
 		runBench("JSON (Luau)", function()
 			local msg = decodePeerUpdateJson(jsonManyWire)
