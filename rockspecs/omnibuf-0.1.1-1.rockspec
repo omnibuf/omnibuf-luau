@@ -6,9 +6,9 @@ source = {
    tag = "v0.1.1",
 }
 description = {
-   summary = "OmniBuf v1 DRAFT-1 binary wire codec for Lua 5.4, Love2D, and Defold",
+   summary = "OmniBuf v1 binary wire codec for Lua 5.4, Love2D, and Defold",
    detailed = [[
-Portable Lua implementation of the OmniBuf v1 DRAFT-1 wire specification with
+Portable Lua implementation of the OmniBuf v1 wire specification with
 a Luau-compatible buffer and bit32 polyfill for Lua 5.4, Love2D, and Defold.
 ]],
    homepage = "https://omnibuf.com/luau",

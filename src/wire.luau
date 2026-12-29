@@ -1,7 +1,7 @@
 --!strict
 --!native
 --!optimize 2
--- OmniBuf v1 DRAFT-1 wire primitives, exact 64-bit integer helpers, ZigZag,
+-- OmniBuf v1 wire primitives, exact 64-bit integer helpers, ZigZag,
 -- 32-bit SWAR bulk helpers, strict UTF-8 validation, and base64 encoding.
 
 local WireType = {

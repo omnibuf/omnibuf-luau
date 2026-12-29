@@ -1,4 +1,4 @@
--- Portable Lua 5.4 / 5.5 / Love2D / Defold OmniBuf v1 DRAFT-1 runtime.
+-- Portable Lua 5.4 / 5.5 / Love2D / Defold OmniBuf v1 runtime.
 -- Runs directly on top of `lua/compat_buffer.lua` (or Luau's native `buffer` + `bit32`).
 
 local ok, compat = pcall(require, "omnibuf.compat_buffer")

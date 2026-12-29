@@ -1,5 +1,5 @@
 --!strict
--- OmniBuf v1 DRAFT-1 Luau public entrypoint.
+-- OmniBuf v1 Luau public entrypoint.
 
 local blind = require("@self/blind")
 local decoder = require("@self/decoder")
