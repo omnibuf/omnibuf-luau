@@ -4,11 +4,11 @@
 [![Pesde](https://img.shields.io/badge/pesde-omnibuf%2Fomnibuf-FF6B35)](https://pesde.dev/packages/omnibuf/omnibuf)
 [![LuaRocks](https://img.shields.io/luarocks/v/sudorandom/omnibuf?label=LuaRocks&color=2C2D72)](https://luarocks.org/modules/sudorandom/omnibuf)
 [![GitHub Release](https://img.shields.io/github/v/release/omnibuf/omnibuf-luau)](https://github.com/omnibuf/omnibuf-luau/releases/latest)
-[![OmniBuf Spec: v1](https://img.shields.io/badge/OmniBuf%20Spec-v1-FF4F18)](https://omnibuf.com/spec)
+[![OmniBuf Spec: v1](https://img.shields.io/badge/OmniBuf%20Spec-v1-FF4F18)](https://omnibuf.com/spec/v1)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-omnibuf.com-111111?style=flat&labelColor=111111&color=D4FF33)](https://omnibuf.com/luau)
 
-Strict Luau and Lua implementation of the [OmniBuf v1 wire specification](https://omnibuf.com/spec) targeting Roblox, Lune, Love2D, and Defold. Documentation and benchmarks live at [omnibuf.com/luau](https://omnibuf.com/luau).
+Strict Luau and Lua implementation of the [OmniBuf v1 wire specification](https://omnibuf.com/spec/v1) targeting Roblox, Lune, Love2D, and Defold. Documentation and benchmarks live at [omnibuf.com/luau](https://omnibuf.com/luau).
 
 ## Install
 
