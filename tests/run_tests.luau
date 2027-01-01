@@ -741,6 +741,165 @@ test("low_fixes_datastore_max_bytes_field0_limit_and_base64_padding", function()
 	end, "padding")
 end)
 
+-- 11. Crucible cross-runtime regression tests
+
+test("blind_json_rejects_non_finite_floats", function()
+	-- Crucible b7c16896b1eab154 / 4c222ee3edf576b3: field_13 = float32(+Inf)
+	local f32PosInf = wire.fromHex("62030000807f")
+	local blindMap = blind.decodeBlind(f32PosInf)
+	assertEq(blindMap.field_13, math.huge, "decodeBlind preserves +Inf")
+	assertThrows(function()
+		blind.decodeBlindJson(f32PosInf)
+	end, OmniBuf.ErrNonFiniteFloat, "decodeBlindJson rejects float32 +Inf")
+
+	-- float32 -Inf and NaN
+	local encNegInf = encoder.new(16)
+	encNegInf:writeTag(1, WireType.Float32)
+	encNegInf:writeFloat32(-math.huge)
+	assertThrows(function()
+		blind.decodeBlindJson(encNegInf:toBuffer())
+	end, OmniBuf.ErrNonFiniteFloat, "decodeBlindJson rejects float32 -Inf")
+
+	local encNan32 = encoder.new(16)
+	encNan32:writeTag(1, WireType.Float32)
+	encNan32:writeFloat32(0 / 0)
+	assertThrows(function()
+		blind.decodeBlindJson(encNan32:toBuffer())
+	end, OmniBuf.ErrNonFiniteFloat, "decodeBlindJson rejects float32 NaN")
+
+	-- float64 +Inf, -Inf, and NaN
+	for _, val in ipairs({ math.huge, -math.huge, 0 / 0 }) do
+		local enc64 = encoder.new(16)
+		enc64:writeTag(2, WireType.Float64)
+		enc64:writeFloat64(val)
+		assertThrows(function()
+			blind.decodeBlindJson(enc64:toBuffer())
+		end, OmniBuf.ErrNonFiniteFloat, "decodeBlindJson rejects non-finite float64")
+	end
+
+	-- Non-finite float inside an array and nested submessage
+	local encArr = encoder.new(32)
+	encArr:writeTag(3, WireType.Array)
+	local slot = encArr:reserveLen2()
+	encArr:writeByte(WireType.Float32)
+	encArr:writeVarint(2)
+	encArr:writeFloat32(1.5)
+	encArr:writeFloat32(math.huge)
+	encArr:patchLen2(slot)
+	assertThrows(function()
+		blind.decodeBlindJson(encArr:toBuffer())
+	end, OmniBuf.ErrNonFiniteFloat, "decodeBlindJson rejects non-finite array element")
+end)
+
+test("blind_json_shortest_round_trip_float32_formatting", function()
+	-- Crucible 06afd72e0a219eb3: WireFloat32 bits 0xce8a5783 (-1160495488.0) -> -1160495500
+	local scratch = buffer.create(4)
+	buffer.writeu32(scratch, 0, 0xce8a5783)
+	local f32Val = buffer.readf32(scratch, 0)
+
+	local enc = encoder.new(16)
+	enc:writeTag(1, WireType.Float32)
+	enc:writeFloat32(f32Val)
+	assertEq(blind.decodeBlindJson(enc:toBuffer()), '{"field_1":-1160495500}')
+
+	-- Verify sciExp boundary behavior [-6, 20] fixed vs scientific and signed zero
+	local cases: { { bits: number, expected: string } } = {
+		{ bits = 0x358637bd, expected = "0.000001" }, -- float32(1e-6)
+		{ bits = 0x33d6bf95, expected = "1e-7" }, -- float32(1e-7)
+		{ bits = 0x6258d727, expected = "1e+21" }, -- float32(1e21)
+		{ bits = 0x4048f5c3, expected = "3.14" }, -- float32(3.14)
+		{ bits = 0x80000000, expected = "-0" }, -- float32(-0.0)
+		{ bits = 0x00000000, expected = "0" }, -- float32(0.0)
+	}
+	for _, c in ipairs(cases) do
+		buffer.writeu32(scratch, 0, c.bits)
+		local e = encoder.new(16)
+		e:writeTag(1, WireType.Float32)
+		e:writeFloat32(buffer.readf32(scratch, 0))
+		assertEq(
+			blind.decodeBlindJson(e:toBuffer()),
+			'{"field_1":' .. c.expected .. "}",
+			string.format("float32 bits 0x%08x", c.bits)
+		)
+	end
+end)
+
+test("treenode_depth_32_decodes_but_reencode_rejects_preserve_empty_at_depth_33", function()
+	-- Crucible 96abc193e44604ab: 66-byte depth-32 TreeNode packet (leaf id=1 at depth 32)
+	local depth32Hex = "9981997d997999759971996d996999659961995d995999559951994d99499945"
+		.. "9941993d993999359931992d992999259921991d991999159911990d990999052103"
+	local depth32 = wire.fromHex(depth32Hex)
+	assertEq(buffer.len(depth32), 66)
+
+	local TreeNodeSchema: OmniBuf.Schema
+	TreeNodeSchema = structCodec.defineSchema("TreeNode", {
+		{ id = 1, name = "id", kind = "uint32" },
+		{ id = 2, name = "name", kind = "string" },
+		{ id = 3, name = "weight", kind = "sint64" },
+		{
+			id = 4,
+			name = "primary",
+			kind = "message",
+			subSchema = function()
+				return TreeNodeSchema
+			end,
+		},
+		{
+			id = 5,
+			name = "children",
+			kind = "repeated",
+			elementKind = "message",
+			preserveEmpty = true,
+			subSchema = function()
+				return TreeNodeSchema
+			end,
+		},
+		{
+			id = 6,
+			name = "branches",
+			kind = "repeated",
+			elementKind = "message",
+			preserveEmpty = true,
+			subSchema = function()
+				return TreeNodeSchema
+			end,
+		},
+		{
+			id = 7,
+			name = "labels",
+			kind = "map",
+			keyKind = "string",
+			valueKind = "uint64",
+			preserveEmpty = true,
+		},
+	})
+
+	-- Depth 32 decodes cleanly
+	local decoded32 = TreeNodeSchema:decode(depth32)
+	local node = decoded32
+	for _ = 1, 32 do
+		assertTrue(node.primary ~= nil, "primary chain present")
+		node = node.primary
+	end
+	assertEq(node.id, 1)
+
+	-- Re-encoding fails because preserveEmpty children/branches/labels enter depth 33 > 32
+	assertThrows(function()
+		TreeNodeSchema:encode(decoded32)
+	end, "depth")
+
+	-- Depth 31 (64 bytes) both decodes and re-encodes cleanly with empty containers at depth 32
+	local depth31 = wire.fromHex(string.sub(depth32Hex, 5))
+	assertEq(buffer.len(depth31), 64)
+	local decoded31 = TreeNodeSchema:decode(depth31)
+	local reencoded31 = TreeNodeSchema:encode(decoded31)
+	decoder.validatePacket(reencoded31)
+	local blind31 = blind.decodeBlind(reencoded31)
+	assertTrue(type(blind31.field_5) == "table", "empty children emitted")
+	assertTrue(type(blind31.field_6) == "table", "empty branches emitted")
+	assertTrue(type(blind31.field_7) == "table", "empty labels emitted")
+end)
+
 print(string.format("Luau unit tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	error("unit test suite failed")

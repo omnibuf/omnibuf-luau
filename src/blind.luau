@@ -14,6 +14,8 @@ export type SchemaMeta = decoder.SchemaMeta
 
 local ARRAY_MT = { _omnibuf_kind = "array" }
 local MAP_MT = { _omnibuf_kind = "map" }
+local ERR_NON_FINITE_FLOAT =
+	"omnibuf: non-finite float (NaN or Infinity) cannot be represented in JSON"
 
 type ContainerShape = {
 	kind: string, -- "array" | "map"
@@ -611,47 +613,6 @@ end
 local f32Scratch = buffer.create(4)
 local f64Scratch = buffer.create(8)
 
-local function stripTrailingDotZero(s: string): string
-	if string.find(s, "[eE]") ~= nil or string.find(s, "%.") == nil then
-		return s
-	end
-	local trimmed = string.gsub(s, "0+$", "")
-	trimmed = string.gsub(trimmed, "%.$", "")
-	return trimmed
-end
-
-local function expandScientific(s: string): string
-	local neg = string.sub(s, 1, 1) == "-"
-	local body = if neg then string.sub(s, 2) else s
-	local ePos = string.find(body, "[eE]")
-	if ePos == nil then
-		return stripTrailingDotZero(s)
-	end
-	local mantissa = string.sub(body, 1, ePos - 1)
-	local exp = tonumber(string.sub(body, ePos + 1)) or 0
-	local dotPos = string.find(mantissa, "%.")
-	local digits: string
-	local intDigits: number
-	if dotPos == nil then
-		digits = mantissa
-		intDigits = #mantissa
-	else
-		digits = string.sub(mantissa, 1, dotPos - 1) .. string.sub(mantissa, dotPos + 1)
-		intDigits = dotPos - 1
-	end
-	local newDot = intDigits + exp
-	local prefix = if neg then "-" else ""
-	if newDot <= 0 then
-		return stripTrailingDotZero(prefix .. "0." .. string.rep("0", -newDot) .. digits)
-	elseif newDot >= #digits then
-		return prefix .. digits .. string.rep("0", newDot - #digits)
-	else
-		return stripTrailingDotZero(
-			prefix .. string.sub(digits, 1, newDot) .. "." .. string.sub(digits, newDot + 1)
-		)
-	end
-end
-
 local function shortestFloat32(v: number): string
 	buffer.writef32(f32Scratch, 0, v)
 	local targetBits = buffer.readu32(f32Scratch, 0)
@@ -688,15 +649,61 @@ local function shortestFloat64(v: number): string
 	return string.format("%.17g", v)
 end
 
+local function formatCanonicalFloatString(s: string): string
+	local isNeg = string.sub(s, 1, 1) == "-"
+	local body = if isNeg then string.sub(s, 2) else s
+	local ePos = string.find(body, "[eE]")
+	local mant = if ePos == nil then body else string.sub(body, 1, ePos - 1)
+	local rawExp = if ePos == nil then 0 else (tonumber(string.sub(body, ePos + 1)) or 0)
+
+	local dotPos = string.find(mant, "%.")
+	local digits: string
+	local intDigits: number
+	if dotPos == nil then
+		digits = mant
+		intDigits = #mant
+	else
+		digits = string.sub(mant, 1, dotPos - 1) .. string.sub(mant, dotPos + 1)
+		intDigits = dotPos - 1
+	end
+
+	local len = #digits
+	local lead = 1
+	while lead <= len and string.byte(digits, lead) == 48 do
+		lead += 1
+	end
+	if lead > len then
+		return if isNeg then "-0" else "0"
+	end
+
+	local sciExp = rawExp + intDigits - lead
+	local last = len
+	while last > lead and string.byte(digits, last) == 48 do
+		last -= 1
+	end
+	local sig = string.sub(digits, lead, last)
+	local prefix = if isNeg then "-" else ""
+
+	if sciExp >= -6 and sciExp <= 20 then
+		local pointPos = sciExp + 1
+		if pointPos <= 0 then
+			return prefix .. "0." .. string.rep("0", -pointPos) .. sig
+		elseif pointPos >= #sig then
+			return prefix .. sig .. string.rep("0", pointPos - #sig)
+		else
+			return prefix .. string.sub(sig, 1, pointPos) .. "." .. string.sub(sig, pointPos + 1)
+		end
+	end
+
+	local head = string.sub(sig, 1, 1)
+	local mantOut = if #sig > 1 then (head .. "." .. string.sub(sig, 2)) else head
+	local expSign = if sciExp >= 0 then "e+" else "e"
+	return prefix .. mantOut .. expSign .. tostring(sciExp)
+end
+
 local function formatJsonFloat(v: number, isFloat32: boolean): string
-	if v ~= v then
-		return '"NaN"'
-	end
-	if v == math.huge then
-		return '"Infinity"'
-	end
-	if v == -math.huge then
-		return '"-Infinity"'
+	if v ~= v or v == math.huge or v == -math.huge then
+		error(ERR_NON_FINITE_FLOAT)
 	end
 	if v == 0 then
 		if (1 / v) < 0 then
@@ -704,18 +711,8 @@ local function formatJsonFloat(v: number, isFloat32: boolean): string
 		end
 		return "0"
 	end
-	local absV = math.abs(v)
 	local raw = if isFloat32 then shortestFloat32(v) else shortestFloat64(v)
-	if absV >= 1e-6 and absV < 1e21 then
-		if math.floor(v) == v and absV < 9007199254740992 then
-			return string.format("%.0f", v)
-		end
-		if string.find(raw, "[eE]") ~= nil then
-			return expandScientific(raw)
-		end
-		return stripTrailingDotZero(raw)
-	end
-	return raw
+	return formatCanonicalFloatString(raw)
 end
 
 local function escapeJsonString(s: string): string
@@ -863,6 +860,7 @@ function blind.decodeBlindJson(
 	return table.concat(out)
 end
 
+blind.ErrNonFiniteFloat = ERR_NON_FINITE_FLOAT
 blind.escapeJsonString = escapeJsonString
 
 return blind

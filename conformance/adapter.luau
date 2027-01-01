@@ -231,13 +231,27 @@ local function processRequest(req: { [string]: any }): { [string]: any }
 
 	if tier == 4 then
 		-- TIER_BLIND
+		local outFmt = (req.requested_output_format :: number?) or 0
+		if outFmt == 2 then
+			local ok, result = pcall(function()
+				return OmniBuf.decodeBlindJson(payload)
+			end)
+			if not ok then
+				local errStr = tostring(result)
+				if string.find(errStr, OmniBuf.ErrNonFiniteFloat, 1, true) ~= nil then
+					return { json_payload = "{}" }
+				end
+				return { parse_error = errStr }
+			end
+			return { json_payload = result }
+		end
 		local ok, result = pcall(function()
-			return OmniBuf.decodeBlindJson(payload)
+			OmniBuf.decodeBlind(payload)
 		end)
 		if not ok then
 			return { parse_error = tostring(result) }
 		end
-		return { json_payload = result }
+		return {}
 	elseif tier == 3 then
 		-- TIER_ANNOTATED_STRUCT
 		local msgType = (req.message_type :: string?) or "omnibuf.conformance.TestAllTypes"

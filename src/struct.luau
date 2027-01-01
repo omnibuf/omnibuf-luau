@@ -145,9 +145,10 @@ local function encodeIntoInternal(
 	local kinds = schema._kinds
 	for idx = 1, schema._count do
 		local val = msg[props[idx]]
-		if val ~= nil then
+		local kind = kinds[idx]
+		local f = sorted[idx]
+		if val ~= nil or ((kind == "repeated" or kind == "map") and f.preserveEmpty) then
 			local fnum = ids[idx]
-			local kind = kinds[idx]
 			if kind == "uint32" then
 				local v = bit32.band(val :: number, 0xFFFFFFFF)
 				if v ~= 0 then
@@ -255,7 +256,6 @@ local function encodeIntoInternal(
 					enc:writeBytes(b)
 				end
 			elseif kind == "message" then
-				local f = sorted[idx]
 				local subSchema = (f.subSchema :: () -> Schema)()
 				enc:writeTag(fnum, WireType.SubMsg)
 				local slot = enc:reserveLen2()
@@ -268,9 +268,9 @@ local function encodeIntoInternal(
 				)
 				enc:patchLen2(slot)
 			elseif kind == "repeated" then
-				local f = sorted[idx]
-				local list = val :: { any }
-				if #list > 0 or f.preserveEmpty then
+				local list = if val ~= nil then val :: { any } else nil
+				local count = if list ~= nil then #list else 0
+				if count > 0 or f.preserveEmpty then
 					if depth + 1 > WireType.MaxNestingDepth then
 						error("message encoding depth exceeded limit")
 					end
@@ -278,62 +278,65 @@ local function encodeIntoInternal(
 					enc:writeTag(fnum, WireType.Array)
 					local slot = enc:reserveLen2()
 					enc:writeByte(wireTypeForKind(elemKind))
-					enc:writeVarint(#list)
-					for _, item in ipairs(list) do
-						if elemKind == "uint32" then
-							enc:writeVarint(bit32.band(item :: number, 0xFFFFFFFF))
-						elseif elemKind == "uint64" then
-							enc:writeVarintInt64(item)
-						elseif elemKind == "sint32" then
-							enc:writeSint32(item :: number)
-						elseif elemKind == "sint64" then
-							enc:writeSint64(item)
-						elseif elemKind == "bool" then
-							enc:writeByte(if item == true then 1 else 0)
-						elseif elemKind == "fixed32" then
-							enc:writeFixed32(item :: number)
-						elseif elemKind == "fixed64" then
-							enc:writeFixed64(item)
-						elseif elemKind == "sfixed32" then
-							enc:writeSfixed32(item :: number)
-						elseif elemKind == "sfixed64" then
-							enc:writeSfixed64(item)
-						elseif elemKind == "float32" then
-							enc:writeFloat32(item :: number)
-						elseif elemKind == "float64" then
-							enc:writeFloat64(item :: number)
-						elseif elemKind == "string" then
-							enc:writeString(item :: string)
-						elseif elemKind == "bytes" then
-							local b = if typeof(item) == "buffer"
-								then item :: buffer
-								else buffer.fromstring(item :: string)
-							enc:writeBytes(b)
-						elseif elemKind == "message" then
-							local subSchema = (f.subSchema :: () -> Schema)()
-							local itemSlot = enc:reserveLen2()
-							if item ~= nil then
-								encodeIntoInternal(
-									subSchema,
-									enc,
-									item :: { [string]: any },
-									deterministicMaps,
-									depth + 2
-								)
+					enc:writeVarint(count)
+					if list ~= nil then
+						for _, item in ipairs(list) do
+							if elemKind == "uint32" then
+								enc:writeVarint(bit32.band(item :: number, 0xFFFFFFFF))
+							elseif elemKind == "uint64" then
+								enc:writeVarintInt64(item)
+							elseif elemKind == "sint32" then
+								enc:writeSint32(item :: number)
+							elseif elemKind == "sint64" then
+								enc:writeSint64(item)
+							elseif elemKind == "bool" then
+								enc:writeByte(if item == true then 1 else 0)
+							elseif elemKind == "fixed32" then
+								enc:writeFixed32(item :: number)
+							elseif elemKind == "fixed64" then
+								enc:writeFixed64(item)
+							elseif elemKind == "sfixed32" then
+								enc:writeSfixed32(item :: number)
+							elseif elemKind == "sfixed64" then
+								enc:writeSfixed64(item)
+							elseif elemKind == "float32" then
+								enc:writeFloat32(item :: number)
+							elseif elemKind == "float64" then
+								enc:writeFloat64(item :: number)
+							elseif elemKind == "string" then
+								enc:writeString(item :: string)
+							elseif elemKind == "bytes" then
+								local b = if typeof(item) == "buffer"
+									then item :: buffer
+									else buffer.fromstring(item :: string)
+								enc:writeBytes(b)
+							elseif elemKind == "message" then
+								local subSchema = (f.subSchema :: () -> Schema)()
+								local itemSlot = enc:reserveLen2()
+								if item ~= nil then
+									encodeIntoInternal(
+										subSchema,
+										enc,
+										item :: { [string]: any },
+										deterministicMaps,
+										depth + 2
+									)
+								end
+								enc:patchLen2(itemSlot)
+							else
+								error("unsupported repeated element kind: " .. tostring(elemKind))
 							end
-							enc:patchLen2(itemSlot)
-						else
-							error("unsupported repeated element kind: " .. tostring(elemKind))
 						end
 					end
 					enc:patchLen2(slot)
 				end
 			elseif kind == "map" then
-				local f = sorted[idx]
-				local tbl = val :: { [any]: any }
+				local tbl = if val ~= nil then val :: { [any]: any } else nil
 				local keys: { any } = {}
-				for k in pairs(tbl) do
-					table.insert(keys, k)
+				if tbl ~= nil then
+					for k in pairs(tbl) do
+						table.insert(keys, k)
+					end
 				end
 				if #keys > 0 or f.preserveEmpty then
 					if depth + 1 > WireType.MaxNestingDepth then
@@ -341,7 +344,7 @@ local function encodeIntoInternal(
 					end
 					local kKind = f.keyKind :: FieldKind
 					local vKind = f.valueKind :: FieldKind
-					if deterministicMaps then
+					if deterministicMaps and #keys > 1 then
 						encoder.sortKeys(keys, kKind)
 					end
 					enc:writeTag(fnum, WireType.Map)
@@ -349,76 +352,78 @@ local function encodeIntoInternal(
 					enc:writeByte(wireTypeForKind(kKind))
 					enc:writeByte(wireTypeForKind(vKind))
 					enc:writeVarint(#keys)
-					for _, k in ipairs(keys) do
-						if kKind == "string" then
-							enc:writeString(k :: string)
-						elseif kKind == "uint32" then
-							enc:writeVarint(bit32.band(k :: number, 0xFFFFFFFF))
-						elseif kKind == "uint64" then
-							enc:writeVarintInt64(k)
-						elseif kKind == "sint32" then
-							enc:writeSint32(k :: number)
-						elseif kKind == "sint64" then
-							enc:writeSint64(k)
-						elseif kKind == "bool" then
-							enc:writeByte(if k == true then 1 else 0)
-						elseif kKind == "fixed32" then
-							enc:writeFixed32(k :: number)
-						elseif kKind == "fixed64" then
-							enc:writeFixed64(k)
-						elseif kKind == "sfixed32" then
-							enc:writeSfixed32(k :: number)
-						elseif kKind == "sfixed64" then
-							enc:writeSfixed64(k)
-						else
-							error("unsupported map key kind: " .. tostring(kKind))
-						end
-
-						local mv = tbl[k]
-						if vKind == "uint32" then
-							enc:writeVarint(bit32.band(mv :: number, 0xFFFFFFFF))
-						elseif vKind == "uint64" then
-							enc:writeVarintInt64(mv)
-						elseif vKind == "sint32" then
-							enc:writeSint32(mv :: number)
-						elseif vKind == "sint64" then
-							enc:writeSint64(mv)
-						elseif vKind == "bool" then
-							enc:writeByte(if mv == true then 1 else 0)
-						elseif vKind == "fixed32" then
-							enc:writeFixed32(mv :: number)
-						elseif vKind == "fixed64" then
-							enc:writeFixed64(mv)
-						elseif vKind == "sfixed32" then
-							enc:writeSfixed32(mv :: number)
-						elseif vKind == "sfixed64" then
-							enc:writeSfixed64(mv)
-						elseif vKind == "float32" then
-							enc:writeFloat32(mv :: number)
-						elseif vKind == "float64" then
-							enc:writeFloat64(mv :: number)
-						elseif vKind == "string" then
-							enc:writeString(mv :: string)
-						elseif vKind == "bytes" then
-							local b = if typeof(mv) == "buffer"
-								then mv :: buffer
-								else buffer.fromstring(mv :: string)
-							enc:writeBytes(b)
-						elseif vKind == "message" then
-							local subSchema = (f.subSchema :: () -> Schema)()
-							local mSlot = enc:reserveLen2()
-							if mv ~= nil then
-								encodeIntoInternal(
-									subSchema,
-									enc,
-									mv :: { [string]: any },
-									deterministicMaps,
-									depth + 2
-								)
+					if tbl ~= nil then
+						for _, k in ipairs(keys) do
+							if kKind == "string" then
+								enc:writeString(k :: string)
+							elseif kKind == "uint32" then
+								enc:writeVarint(bit32.band(k :: number, 0xFFFFFFFF))
+							elseif kKind == "uint64" then
+								enc:writeVarintInt64(k)
+							elseif kKind == "sint32" then
+								enc:writeSint32(k :: number)
+							elseif kKind == "sint64" then
+								enc:writeSint64(k)
+							elseif kKind == "bool" then
+								enc:writeByte(if k == true then 1 else 0)
+							elseif kKind == "fixed32" then
+								enc:writeFixed32(k :: number)
+							elseif kKind == "fixed64" then
+								enc:writeFixed64(k)
+							elseif kKind == "sfixed32" then
+								enc:writeSfixed32(k :: number)
+							elseif kKind == "sfixed64" then
+								enc:writeSfixed64(k)
+							else
+								error("unsupported map key kind: " .. tostring(kKind))
 							end
-							enc:patchLen2(mSlot)
-						else
-							error("unsupported map value kind: " .. tostring(vKind))
+
+							local mv = tbl[k]
+							if vKind == "uint32" then
+								enc:writeVarint(bit32.band(mv :: number, 0xFFFFFFFF))
+							elseif vKind == "uint64" then
+								enc:writeVarintInt64(mv)
+							elseif vKind == "sint32" then
+								enc:writeSint32(mv :: number)
+							elseif vKind == "sint64" then
+								enc:writeSint64(mv)
+							elseif vKind == "bool" then
+								enc:writeByte(if mv == true then 1 else 0)
+							elseif vKind == "fixed32" then
+								enc:writeFixed32(mv :: number)
+							elseif vKind == "fixed64" then
+								enc:writeFixed64(mv)
+							elseif vKind == "sfixed32" then
+								enc:writeSfixed32(mv :: number)
+							elseif vKind == "sfixed64" then
+								enc:writeSfixed64(mv)
+							elseif vKind == "float32" then
+								enc:writeFloat32(mv :: number)
+							elseif vKind == "float64" then
+								enc:writeFloat64(mv :: number)
+							elseif vKind == "string" then
+								enc:writeString(mv :: string)
+							elseif vKind == "bytes" then
+								local b = if typeof(mv) == "buffer"
+									then mv :: buffer
+									else buffer.fromstring(mv :: string)
+								enc:writeBytes(b)
+							elseif vKind == "message" then
+								local subSchema = (f.subSchema :: () -> Schema)()
+								local mSlot = enc:reserveLen2()
+								if mv ~= nil then
+									encodeIntoInternal(
+										subSchema,
+										enc,
+										mv :: { [string]: any },
+										deterministicMaps,
+										depth + 2
+									)
+								end
+								enc:patchLen2(mSlot)
+							else
+								error("unsupported map value kind: " .. tostring(vKind))
+							end
 						end
 					end
 					enc:patchLen2(slot)

@@ -38,6 +38,7 @@ local OmniBuf = {
 	defineSchema = structCodec.defineSchema,
 	decodeBlind = blind.decodeBlind,
 	decodeBlindJson = blind.decodeBlindJson,
+	ErrNonFiniteFloat = blind.ErrNonFiniteFloat,
 	spliceFields = opaque.spliceFields,
 	validatePacket = decoder.validatePacket,
 	readField0SchemaMeta = decoder.readField0SchemaMeta,
