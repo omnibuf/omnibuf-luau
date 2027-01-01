@@ -13,22 +13,22 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1220,
-          "opsPerSec": 819672,
+          "nsPerOp": 1254,
+          "opsPerSec": 797448,
           "wireBytes": 365,
           "highlight": true,
           "baseline": true
         },
         {
           "name": "Protobuf (protoc-gen-luau)",
-          "nsPerOp": 11413,
-          "opsPerSec": 87619,
+          "nsPerOp": 11476,
+          "opsPerSec": 87138,
           "wireBytes": 341
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 5934,
-          "opsPerSec": 168520,
+          "nsPerOp": 6323,
+          "opsPerSec": 158153,
           "wireBytes": 803
         }
       ]
@@ -40,20 +40,20 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1201,
-          "opsPerSec": 832639,
+          "nsPerOp": 1265,
+          "opsPerSec": 790514,
           "highlight": true,
           "baseline": true
         },
         {
           "name": "Protobuf (protoc-gen-luau)",
-          "nsPerOp": 13117,
-          "opsPerSec": 76237
+          "nsPerOp": 13325,
+          "opsPerSec": 75047
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 18821,
-          "opsPerSec": 53132
+          "nsPerOp": 19366,
+          "opsPerSec": 51637
         }
       ]
     },
@@ -64,20 +64,20 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 447,
-          "opsPerSec": 2237136,
+          "nsPerOp": 450,
+          "opsPerSec": 2222222,
           "highlight": true,
           "baseline": true
         },
         {
           "name": "Protobuf (protoc-gen-luau)",
-          "nsPerOp": 13004,
-          "opsPerSec": 76899
+          "nsPerOp": 13301,
+          "opsPerSec": 75182
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 18838,
-          "opsPerSec": 53084
+          "nsPerOp": 19238,
+          "opsPerSec": 51980
         }
       ]
     },
@@ -88,20 +88,20 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 746,
-          "opsPerSec": 1340483,
+          "nsPerOp": 830,
+          "opsPerSec": 1204819,
           "highlight": true,
           "baseline": true
         },
         {
           "name": "Protobuf (protoc-gen-luau)",
-          "nsPerOp": 24713,
-          "opsPerSec": 40465
+          "nsPerOp": 25730,
+          "opsPerSec": 38865
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 25589,
-          "opsPerSec": 39079
+          "nsPerOp": 26160,
+          "opsPerSec": 38226
         }
       ]
     },
@@ -112,22 +112,22 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1766,
-          "opsPerSec": 566251,
+          "nsPerOp": 1833,
+          "opsPerSec": 545554,
           "wireBytes": 39255,
           "highlight": true,
           "baseline": true
         },
         {
           "name": "Protobuf (protoc-gen-luau)",
-          "nsPerOp": 73119,
-          "opsPerSec": 13676,
+          "nsPerOp": 78263,
+          "opsPerSec": 12777,
           "wireBytes": 39227
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 266584,
-          "opsPerSec": 3751,
+          "nsPerOp": 274335,
+          "opsPerSec": 3645,
           "wireBytes": 39681
         }
       ]
@@ -139,22 +139,22 @@
       "results": [
         {
           "name": "OmniBuf (Luau buffer)",
-          "nsPerOp": 1690,
-          "opsPerSec": 591716,
+          "nsPerOp": 1896,
+          "opsPerSec": 527426,
           "wireBytes": 21927,
           "highlight": true,
           "baseline": true
         },
         {
           "name": "Protobuf (protoc-gen-luau)",
-          "nsPerOp": 132331,
-          "opsPerSec": 7557,
+          "nsPerOp": 135921,
+          "opsPerSec": 7357,
           "wireBytes": 21923
         },
         {
           "name": "JSON (Luau)",
-          "nsPerOp": 240208,
-          "opsPerSec": 4163,
+          "nsPerOp": 253074,
+          "opsPerSec": 3951,
           "wireBytes": 23914
         }
       ]
