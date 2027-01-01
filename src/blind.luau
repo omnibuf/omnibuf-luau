@@ -511,27 +511,8 @@ local function resolveMsgNames(
 		decoder.mergeSchemaMeta(effective :: SchemaMeta, msg.meta, false)
 	end
 
-	-- Reject duplicate non-empty Field #0 names assigned to distinct field numbers
-	if effective ~= nil then
-		local seenNames: { [string]: number } = {}
-		for fnum, name in pairs(effective.fields) do
-			if name ~= "" then
-				local prev = seenNames[name]
-				if prev ~= nil and prev ~= fnum then
-					error(
-						string.format(
-							'Field #0 name collision: "%s" assigned to fields #%d and #%d',
-							name,
-							prev,
-							fnum
-						)
-					)
-				end
-				seenNames[name] = fnum
-			end
-		end
-	end
-
+	-- Spec §8.2: reject if two present fields resolve to the same name (evaluated
+	-- after field_<N> fallback in the loop below; unused names in Field #0 are valid).
 	local sortedNums: { number } = {}
 	for fnum in pairs(msg.fields) do
 		table.insert(sortedNums, fnum)
